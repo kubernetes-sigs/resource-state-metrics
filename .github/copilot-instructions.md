@@ -19,7 +19,7 @@
 
 ## Pull request descriptions and code review guidance
 
-When creating pull request descriptions or reviewing PRs, use the following repository-adapted structure.
+When writing pull request descriptions or reviewing them, use the following repository-adapted structure.
 
 ### PR description template
 - **What changed**
