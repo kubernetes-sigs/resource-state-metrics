@@ -526,16 +526,14 @@ func (m compiledMetric) declared(kind resolver.Kind) bool {
 	return false
 }
 
-// countEvaluation increments the CEL evaluation counter for a CEL metric, the way the old Resolve did.
-// A missing field counts as an error, as the old Resolve counted cel-go's "no such key" error, and an expression
-// that did not compile counts as an error on every evaluation through its brokenExpression.
+// countEvaluation increments the resolver evaluation counter, and the deprecated CEL counter for a CEL metric.
+// For CEL, a missing field counts as an error, as the old Resolve counted cel-go's "no such key" error, so the
+// CEL alerts keep their meaning. Other resolvers had no counter before, and a missing optional field is not a
+// failure for them. An expression that did not compile counts as an error on every evaluation through its
+// brokenExpression.
 func (f *FamilyType) countEvaluation(kind v1alpha1.ResolverType, found bool, err error) {
-	if kind != v1alpha1.ResolverTypeCEL || f.celEvaluations == nil {
-		return
-	}
-
 	// A cancellation from the caller, such as the controller shutting down, is neither a failure nor a timeout,
-	// and the proposal keeps it out of the counter so a shutdown does not show up as a burst of errors.
+	// and the proposal keeps it out of both counters so a shutdown does not show up as a burst of errors.
 	if errors.Is(err, context.Canceled) {
 		return
 	}
@@ -545,9 +543,15 @@ func (f *FamilyType) countEvaluation(kind v1alpha1.ResolverType, found bool, err
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
 		result = "timeout"
-	case err != nil, !found:
+	case err != nil, !found && kind == v1alpha1.ResolverTypeCEL:
 		result = "error"
 	}
 
-	f.celEvaluations.WithLabelValues(f.managedRMMNamespace, f.managedRMMName, f.Name, result).Inc()
+	if f.resolverEvaluations != nil {
+		f.resolverEvaluations.WithLabelValues(f.managedRMMNamespace, f.managedRMMName, f.Name, string(kind), result).Inc()
+	}
+
+	if kind == v1alpha1.ResolverTypeCEL && f.celEvaluations != nil {
+		f.celEvaluations.WithLabelValues(f.managedRMMNamespace, f.managedRMMName, f.Name, result).Inc()
+	}
 }

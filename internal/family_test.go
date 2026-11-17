@@ -992,3 +992,36 @@ func TestStoreType_generateMetricsKeepsFamilyLabels(t *testing.T) {
 		t.Errorf("len(family.Labels) = %d after 3 objects, want 1", got)
 	}
 }
+
+func TestFamilyType_countEvaluation(t *testing.T) {
+	t.Parallel()
+
+	labels := []string{"namespace", "name", "family", "result"}
+	cel := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "cel_total", Help: "test"}, labels)
+	all := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "resolver_total", Help: "test"}, append(labels[:3:3], "resolver", "result"))
+	family := &FamilyType{Family: v1alpha1.Family{Name: "bars"}, celEvaluations: cel, resolverEvaluations: all, managedRMMNamespace: "ns", managedRMMName: "rmm"}
+
+	family.countEvaluation(v1alpha1.ResolverTypeCEL, true, nil)
+	family.countEvaluation(v1alpha1.ResolverTypeCEL, false, context.DeadlineExceeded)
+	family.countEvaluation(v1alpha1.ResolverTypeStarlark, false, errors.New("boom"))
+	// A caller cancellation is counted nowhere.
+	family.countEvaluation(v1alpha1.ResolverTypeStarlark, false, context.Canceled)
+	family.countEvaluation(v1alpha1.ResolverTypeUnstructured, true, nil)
+	// A missing optional field is not an error for unstructured, which had no counter before.
+	family.countEvaluation(v1alpha1.ResolverTypeUnstructured, false, nil)
+
+	checks := map[string]float64{
+		"cel success":          testutil.ToFloat64(all.WithLabelValues("ns", "rmm", "bars", "cel", "success")),
+		"cel timeout":          testutil.ToFloat64(all.WithLabelValues("ns", "rmm", "bars", "cel", "timeout")),
+		"starlark error":       testutil.ToFloat64(all.WithLabelValues("ns", "rmm", "bars", "starlark", "error")),
+		"unstructured success": testutil.ToFloat64(all.WithLabelValues("ns", "rmm", "bars", "unstructured", "success")),
+		"old cel success":      testutil.ToFloat64(cel.WithLabelValues("ns", "rmm", "bars", "success")),
+		"old cel timeout":      testutil.ToFloat64(cel.WithLabelValues("ns", "rmm", "bars", "timeout")),
+		"old cel error":        testutil.ToFloat64(cel.WithLabelValues("ns", "rmm", "bars", "error")),
+	}
+
+	want := map[string]float64{"cel success": 1, "cel timeout": 1, "starlark error": 1, "unstructured success": 2, "old cel success": 1, "old cel timeout": 1, "old cel error": 0}
+	if diff := cmp.Diff(want, checks); diff != "" {
+		t.Errorf("counters mismatch (-want +got):\n%s", diff)
+	}
+}
