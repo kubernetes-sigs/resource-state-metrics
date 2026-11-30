@@ -178,7 +178,8 @@ func (f *FamilyType) buildMetricString(unstructured *unstructured.Unstructured) 
 
 			value, expandedValues, ok, err := f.evalValue(ctx, metric, unstructured.Object, logger)
 			if err != nil {
-				logger.V(1).Error(fmt.Errorf("error resolving metric value: %w", err), "skipping")
+				// V(1).Info: logr's Error ignores V, and this runs for every object on every event.
+				logger.V(1).Info("skipping metric, error resolving its value", "value", metric.valueExpr, "err", err)
 				putBuilder(metricRawBuilder)
 
 				continue
