@@ -529,8 +529,18 @@ func TestCELResolver_Compile(t *testing.T) {
 
 	cr := NewCELResolver(klog.NewKlogr(), 10e5, time.Second, nil, "test-ns", "test-rmm", "test-family")
 
-	if _, err := cr.Compile("o.spec.replicas +"); !errors.Is(err, ErrInvalidExpression) {
+	expr, err := cr.Compile("o.spec.replicas +")
+	if !errors.Is(err, ErrInvalidExpression) {
 		t.Errorf("Compile of a bad expression error = %v, want ErrInvalidExpression", err)
+	}
+
+	if err != nil && !strings.HasPrefix(err.Error(), "cel: ") {
+		t.Errorf("Compile error = %q, want the cel: prefix", err)
+	}
+
+	// A nil *celExpression inside a non-nil interface would pass this check and panic in Eval.
+	if expr != nil {
+		t.Errorf("Compile of a bad expression returned a non-nil Expression %#v", expr)
 	}
 
 	if _, err := cr.Compile("o.spec.replicas"); err != nil {
@@ -568,6 +578,7 @@ func TestCELResolver_Eval(t *testing.T) {
 			"owner":    nil,
 			"tags":     []interface{}{"a", "b"},
 			"ratio":    1.5,
+			"bad":      "no such key",
 			"props": map[string]interface{}{
 				"plain": "x",
 				"inner": map[string]interface{}{"k": "v"},
@@ -612,6 +623,12 @@ func TestCELResolver_Eval(t *testing.T) {
 		{name: "float", query: "o.spec.ratio", want: scalar("1.5"), wantFound: true},
 		// has() must not be confused with a missing field
 		{name: "has on missing field", query: "has(o.spec.missing)", want: scalar("false"), wantFound: true},
+		// A custom function quoting input that contains the missing key text must stay an error
+		{name: "custom function error quoting no such key", query: "quantity(o.spec.bad)", errText: "failed to parse quantity"},
+		// Nested CEL lists and labelPrefix maps are skipped, as Resolve skips them
+		{name: "nested CEL list is skipped", query: "o.spec.tags.map(t, [t, t])", want: Value{Kind: KindList, List: []Value{}}, wantFound: true},
+		{name: "nested labelPrefix map is skipped", query: "o.spec.tags.map(t, labelPrefix({'a': t}, 'p_'))", want: Value{Kind: KindList, List: []Value{}}, wantFound: true},
+		{name: "unsupported output type has the cel prefix", query: "bytes('a')", errText: "cel: unsupported output type"},
 	}
 
 	for _, test := range tests {
@@ -651,5 +668,27 @@ func TestCELResolver_Eval(t *testing.T) {
 				t.Errorf("Eval(%q) mismatch (-want +got):\n%s", test.query, diff)
 			}
 		})
+	}
+}
+
+// TestCELResolver_EvalMatchesResolve checks that the entries Eval skips are the ones Resolve skips.
+func TestCELResolver_EvalMatchesResolve(t *testing.T) {
+	t.Parallel()
+
+	obj := map[string]interface{}{
+		"spec": map[string]interface{}{
+			"tags": []interface{}{"a", "b"},
+		},
+	}
+
+	for _, query := range []string{
+		"o.spec.tags.map(t, [t, t])",
+		"o.spec.tags.map(t, labelPrefix({'a': t}, 'p_'))",
+	} {
+		cr := NewCELResolver(klog.NewKlogr(), 10e5, time.Second, nil, "test-ns", "test-rmm", "test-family")
+
+		if got := cr.Resolve(query, obj); len(got) != 0 {
+			t.Errorf("Resolve(%q) = %v, want no entries", query, got)
+		}
 	}
 }

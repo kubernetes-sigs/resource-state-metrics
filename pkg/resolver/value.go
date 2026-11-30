@@ -28,7 +28,8 @@ const (
 
 // Value holds the result of an expression evaluation.
 // Only the field corresponding to Kind is populated.
-// Empty collections are non-nil, and null values are represented as "<nil>".
+// Empty collections are non-nil. A top-level null is the scalar "<nil>", while a null nested
+// in a list or a map is skipped, as the old flattening skipped it.
 type Value struct {
 	Kind   Kind
 	Scalar string
