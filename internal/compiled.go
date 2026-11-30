@@ -247,35 +247,43 @@ func (ls *labelSet) addValue(name string, value resolver.Value) {
 }
 
 // flattenList returns the scalar items of a list in order, flattening nested lists and adding nested maps as labels.
-// It stops at the first item that has no scalar of its own at that position: a KindInvalid placeholder, a map,
-// or a stop inside a nested list. stopped tells the caller to stop too, so a skipped item can never shift later
-// items onto the wrong sample. This keeps only the leading run, as collectIndexedResolvedValues stopped at the
-// first gap in the #N keys.
+// Collecting items stops at the first item that has no scalar of its own at that position: a KindInvalid
+// placeholder, a map, or a stop inside a nested list. stopped tells the caller to stop too, so a skipped item can
+// never shift later items onto the wrong sample. This keeps only the leading run, as collectIndexedResolvedValues
+// stopped at the first gap in the #N keys.
+//
+// The walk itself goes on to the end, so every map in the list still adds its entries as labels, a later map
+// overwriting an earlier one's keys, exactly as the old CEL flattening put every map of a list into one label map.
+// The proposal asks the wrapper to reproduce that for a list of maps.
 func (ls *labelSet) flattenList(name string, list []resolver.Value) ([]string, bool) {
-	var items []string
+	var (
+		items   []string
+		stopped bool
+	)
 
 	for _, item := range list {
 		switch item.Kind {
 		case resolver.KindScalar:
-			items = append(items, item.Scalar)
-		case resolver.KindList:
-			nested, stopped := ls.flattenList(name, item.List)
-
-			items = append(items, nested...)
-			if stopped {
-				return items, true
+			if !stopped {
+				items = append(items, item.Scalar)
 			}
+		case resolver.KindList:
+			nested, nestedStopped := ls.flattenList(name, item.List)
+			if !stopped {
+				items = append(items, nested...)
+			}
+
+			stopped = stopped || nestedStopped
 		case resolver.KindMap:
-			// The old flattening still added the map's entries as labels, then left a gap at its index.
 			ls.addMap(name, strings.HasPrefix(name, "_"), item.Map)
 
-			return items, true
+			stopped = true
 		case resolver.KindInvalid:
-			return items, true
+			stopped = true
 		}
 	}
 
-	return items, false
+	return items, stopped
 }
 
 // addMap adds the scalar entries of a map as labels in key order and expands nested lists under the label name.
@@ -375,8 +383,8 @@ func (f *FamilyType) evalValue(ctx context.Context, metric compiledMetric, obj m
 	}
 
 	if !found {
-		// V(2), as the resolvers logged a field they did not find before compile-once.
-		logger.V(2).Info("skipping sample, value field not found", "value", metric.valueExpr)
+		// V(1), as the proposal specifies for a missing metric value.
+		logger.V(1).Info("skipping sample, value field not found", "value", metric.valueExpr)
 
 		return "", nil, false, nil
 	}
@@ -422,6 +430,12 @@ func (m compiledMetric) declared(kind resolver.Kind) bool {
 // that did not compile counts as an error on every evaluation through its brokenExpression.
 func (f *FamilyType) countEvaluation(kind v1alpha1.ResolverType, found bool, err error) {
 	if kind != v1alpha1.ResolverTypeCEL || f.celEvaluations == nil {
+		return
+	}
+
+	// A cancellation from the caller, such as the controller shutting down, is neither a failure nor a timeout,
+	// and the proposal keeps it out of the counter so a shutdown does not show up as a burst of errors.
+	if errors.Is(err, context.Canceled) {
 		return
 	}
 
