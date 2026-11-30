@@ -114,6 +114,26 @@ func TestFamilyType_rawFrom(t *testing.T) {
 			expected: "kube_customresource_test_family{group=\"\",version=\"v1\",kind=\"Pod\",name=\"test-pod\",namespace=\"test-namespace\"} 42.000000\n",
 		},
 		{
+			// An item the resolver skips (here a null) must not shift the later labels onto the wrong values.
+			// Like main, only the items before the skipped one are written; without the placeholder,
+			// type="Initialized" was written with the value of the skipped ContainersReady condition.
+			name: "CEL label list with a skipped item",
+			family: &FamilyType{
+				Family: v1alpha1.Family{
+					Name: "test_family",
+					Help: "test_help",
+					Metrics: []v1alpha1.Metric{
+						{
+							Labels:   []v1alpha1.Label{{Name: "type", Value: "o.status.conditions.map(c, c.type == 'ContainersReady' ? null : c.type)"}},
+							Value:    "o.status.conditions.map(c, c.status == 'True' ? 1 : 0)",
+							Resolver: v1alpha1.ResolverTypeCEL,
+						},
+					},
+				},
+			},
+			expected: "kube_customresource_test_family{type=\"Ready\",group=\"\",version=\"v1\",kind=\"Pod\",name=\"test-pod\",namespace=\"test-namespace\"} 0.000000\n",
+		},
+		{
 			// A label that resolves to an empty list emits no samples for the object.
 			name: "CEL label on an empty list",
 			family: &FamilyType{
@@ -368,6 +388,12 @@ func Test_labelSet_addValue(t *testing.T) {
 			wantExpanded: map[string][]string{"tag": {"a", "b"}},
 		},
 		{
+			name:         "list stops at the first skipped item",
+			label:        "tag",
+			value:        listValue(scalarValue("a"), resolver.Value{}, scalarValue("c")),
+			wantExpanded: map[string][]string{"tag": {"a"}},
+		},
+		{
 			name:         "empty list keeps the key with no values",
 			label:        "tag",
 			value:        listValue(),
@@ -446,6 +472,8 @@ func TestFamilyType_evalValue(t *testing.T) {
 		{name: "scalar", expr: fakeExpression{value: scalarValue("4"), found: true}, traits: expanding, wantValue: "4", wantOK: true},
 		{name: "list expands", expr: fakeExpression{value: listValue(scalarValue("1"), scalarValue("2")), found: true}, traits: expanding, wantExpanded: []string{"1", "2"}, wantOK: true},
 		{name: "empty list has no sample", expr: fakeExpression{value: listValue(), found: true}, traits: expanding},
+		{name: "list stops at the first skipped item", expr: fakeExpression{value: listValue(scalarValue("1"), resolver.Value{}, scalarValue("3")), found: true}, traits: expanding, wantExpanded: []string{"1"}, wantOK: true},
+		{name: "list starting with a skipped item has no sample", expr: fakeExpression{value: listValue(resolver.Value{}, scalarValue("2")), found: true}, traits: expanding},
 		{name: "missing field has no sample", expr: fakeExpression{}, traits: expanding},
 		{name: "evaluation error", expr: fakeExpression{err: errors.New("boom")}, traits: expanding, wantErr: true},
 		{name: "map is an error", expr: fakeExpression{value: mapValue(map[string]resolver.Value{"a": scalarValue("1")}), found: true}, traits: expanding, wantErr: true},
