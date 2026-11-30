@@ -172,6 +172,8 @@ func (ls *labelSet) addValue(name string, value resolver.Value) {
 }
 
 // flattenList returns the scalar items of a list in order, flattening nested lists and adding nested maps as labels.
+// It stops at the first KindInvalid placeholder, so an item the resolver skipped can't shift later items onto
+// the wrong sample. This keeps only the leading run, as collectIndexedResolvedValues did.
 func (ls *labelSet) flattenList(name string, list []resolver.Value) []string {
 	var items []string
 
@@ -184,6 +186,7 @@ func (ls *labelSet) flattenList(name string, list []resolver.Value) []string {
 		case resolver.KindMap:
 			ls.addMap(name, strings.HasPrefix(name, "_"), item.Map)
 		case resolver.KindInvalid:
+			return items
 		}
 	}
 
@@ -213,7 +216,8 @@ func (ls *labelSet) addMap(name string, expand bool, entries map[string]resolver
 	}
 }
 
-// scalarItems returns the scalar items of a value list in order, flattening nested lists and ignoring anything else.
+// scalarItems returns the scalar items of a value list in order, flattening nested lists and ignoring maps.
+// Like flattenList, it stops at the first KindInvalid placeholder, so values stay paired with their labels.
 func scalarItems(list []resolver.Value) []string {
 	var items []string
 
@@ -223,7 +227,9 @@ func scalarItems(list []resolver.Value) []string {
 			items = append(items, item.Scalar)
 		case resolver.KindList:
 			items = append(items, scalarItems(item.List)...)
-		case resolver.KindMap, resolver.KindInvalid:
+		case resolver.KindMap:
+		case resolver.KindInvalid:
+			return items
 		}
 	}
 

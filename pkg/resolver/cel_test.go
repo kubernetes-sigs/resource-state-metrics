@@ -625,9 +625,11 @@ func TestCELResolver_Eval(t *testing.T) {
 		{name: "has on missing field", query: "has(o.spec.missing)", want: scalar("false"), wantFound: true},
 		// A custom function quoting input that contains the missing key text must stay an error
 		{name: "custom function error quoting no such key", query: "quantity(o.spec.bad)", errText: "failed to parse quantity"},
-		// Nested CEL lists and labelPrefix maps are skipped, as Resolve skips them
-		{name: "nested CEL list is skipped", query: "o.spec.tags.map(t, [t, t])", want: Value{Kind: KindList, List: []Value{}}, wantFound: true},
-		{name: "nested labelPrefix map is skipped", query: "o.spec.tags.map(t, labelPrefix({'a': t}, 'p_'))", want: Value{Kind: KindList, List: []Value{}}, wantFound: true},
+		// Nested CEL lists and labelPrefix maps are skipped, as Resolve skips them, leaving a placeholder per item
+		{name: "nested CEL list is skipped", query: "o.spec.tags.map(t, [t, t])", want: Value{Kind: KindList, List: []Value{{}, {}}}, wantFound: true},
+		{name: "nested labelPrefix map is skipped", query: "o.spec.tags.map(t, labelPrefix({'a': t}, 'p_'))", want: Value{Kind: KindList, List: []Value{{}, {}}}, wantFound: true},
+		// A skipped item keeps its position, so later items keep their index
+		{name: "skipped item keeps its position", query: "o.spec.tags.map(t, t == 'a' ? null : t)", want: Value{Kind: KindList, List: []Value{{}, scalar("b")}}, wantFound: true},
 		{name: "unsupported output type has the cel prefix", query: "bytes('a')", errText: "cel: unsupported output type"},
 	}
 

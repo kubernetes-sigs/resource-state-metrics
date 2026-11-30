@@ -194,8 +194,8 @@ func (ce *celExpression) topLevelValue(native any) (Value, bool) {
 	}
 }
 
-// nativeValue converts a list, map or scalar from the object, skipping the entries that
-// resolveListInner and resolveMapInner skip, so the tree holds what Resolve outputs.
+// nativeValue converts a list, map or scalar from the object. A list item that resolveListInner skips
+// becomes a KindInvalid placeholder, and a map entry that resolveMapInner skips is left out.
 func (ce *celExpression) nativeValue(native any) (Value, bool) {
 	switch native := native.(type) {
 	case string, int, int64, uint, uint64, float64, bool:
@@ -207,6 +207,10 @@ func (ce *celExpression) nativeValue(native any) (Value, bool) {
 			value, ok := ce.nativeValue(item)
 			if !ok {
 				ce.logger.V(1).Info("ignoring entry for query", "reason", fmt.Sprintf("encountered composite value %v at index %d, skipping", item, i))
+
+				// Keep the position with a KindInvalid placeholder, so later items keep their index.
+				// The old flattening left a gap at #i, and the reader stopped there.
+				list = append(list, Value{})
 
 				continue
 			}
