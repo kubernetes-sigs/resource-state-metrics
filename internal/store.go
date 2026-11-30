@@ -204,8 +204,6 @@ func (s *StoreType) generateMetricsForObject(obj *unstructured.Unstructured) met
 	}
 
 	for i, family := range s.Families {
-		inheritFamilyConfiguration(family, s)
-
 		family.logger = s.logger
 		metricStr, sampleCount := family.buildMetricString(obj)
 		result.metrics[i] = metricStr
@@ -215,14 +213,6 @@ func (s *StoreType) generateMetricsForObject(obj *unstructured.Unstructured) met
 	}
 
 	return result
-}
-
-func inheritFamilyConfiguration(f *FamilyType, s *StoreType) {
-	if f.Resolver == v1alpha1.ResolverTypeNone {
-		f.Resolver = s.Resolver
-	}
-
-	f.Labels = append(f.Labels, s.Labels...)
 }
 
 // checkAndApplyThresholds checks cardinality thresholds and applies cutoffs to families.

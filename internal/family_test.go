@@ -26,6 +26,8 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"github.com/kubernetes-sigs/resource-state-metrics/pkg/apis/resourcestatemetrics/v1alpha1"
 	"github.com/kubernetes-sigs/resource-state-metrics/pkg/resolver"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/klog/v2"
 )
@@ -394,6 +396,42 @@ func Test_labelSet_addValue(t *testing.T) {
 			wantExpanded: map[string][]string{"tag": {"a"}},
 		},
 		{
+			name:         "list stops at a map item and keeps the map's labels",
+			label:        "tag",
+			value:        listValue(scalarValue("a"), mapValue(map[string]resolver.Value{"k": scalarValue("v")}), scalarValue("c")),
+			wantKeys:     []string{"tagk"},
+			wantValues:   []string{"v"},
+			wantExpanded: map[string][]string{"tag": {"a"}},
+		},
+		{
+			name:         "stop in a nested list stops the outer list",
+			label:        "tag",
+			value:        listValue(listValue(scalarValue("a"), resolver.Value{}, scalarValue("c")), listValue(scalarValue("d"))),
+			wantExpanded: map[string][]string{"tag": {"a"}},
+		},
+		{
+			name:  "nested maps sharing a key give one label, the last value wins",
+			label: "res",
+			value: mapValue(map[string]resolver.Value{
+				"limits":   mapValue(map[string]resolver.Value{"cpu": scalarValue("1")}),
+				"requests": mapValue(map[string]resolver.Value{"cpu": scalarValue("500m")}),
+			}),
+			wantKeys:   []string{"rescpu"},
+			wantValues: []string{"500m"},
+		},
+		{
+			name:       "reserved and invalid map keys are dropped",
+			label:      "_",
+			value:      mapValue(map[string]resolver.Value{"app": scalarValue("web"), "version": scalarValue("v2"), "name": scalarValue("x"), "1password": scalarValue("y")}),
+			wantKeys:   []string{"app"},
+			wantValues: []string{"web"},
+		},
+		{
+			name:  "a reserved list label is dropped",
+			label: "namespace",
+			value: listValue(scalarValue("a")),
+		},
+		{
 			name:         "empty list keeps the key with no values",
 			label:        "tag",
 			value:        listValue(),
@@ -473,7 +511,11 @@ func TestFamilyType_evalValue(t *testing.T) {
 		{name: "list expands", expr: fakeExpression{value: listValue(scalarValue("1"), scalarValue("2")), found: true}, traits: expanding, wantExpanded: []string{"1", "2"}, wantOK: true},
 		{name: "empty list has no sample", expr: fakeExpression{value: listValue(), found: true}, traits: expanding},
 		{name: "list stops at the first skipped item", expr: fakeExpression{value: listValue(scalarValue("1"), resolver.Value{}, scalarValue("3")), found: true}, traits: expanding, wantExpanded: []string{"1"}, wantOK: true},
-		{name: "list starting with a skipped item has no sample", expr: fakeExpression{value: listValue(resolver.Value{}, scalarValue("2")), found: true}, traits: expanding},
+		// As on main: a non-empty list that gives no value is an error, not a silent skip
+		{name: "list starting with a skipped item is an error", expr: fakeExpression{value: listValue(resolver.Value{}, scalarValue("2")), found: true}, traits: expanding, wantErr: true},
+		{name: "list of maps is an error", expr: fakeExpression{value: listValue(mapValue(map[string]resolver.Value{"a": scalarValue("1")})), found: true}, traits: expanding, wantErr: true},
+		{name: "list stops at a map item", expr: fakeExpression{value: listValue(scalarValue("1"), mapValue(map[string]resolver.Value{"a": scalarValue("x")}), scalarValue("3")), found: true}, traits: expanding, wantExpanded: []string{"1"}, wantOK: true},
+		{name: "stop in a nested list stops the outer list", expr: fakeExpression{value: listValue(listValue(scalarValue("1"), resolver.Value{}), scalarValue("3")), found: true}, traits: expanding, wantExpanded: []string{"1"}, wantOK: true},
 		{name: "missing field has no sample", expr: fakeExpression{}, traits: expanding},
 		{name: "evaluation error", expr: fakeExpression{err: errors.New("boom")}, traits: expanding, wantErr: true},
 		{name: "map is an error", expr: fakeExpression{value: mapValue(map[string]resolver.Value{"a": scalarValue("1")}), found: true}, traits: expanding, wantErr: true},
@@ -516,8 +558,13 @@ func TestFamilyType_compile(t *testing.T) {
 	}}
 	family.compile()
 
-	if len(family.compiledMetrics) != 1 || len(family.compiledMetrics[0].labels) != 1 {
-		t.Errorf("compile() kept %d metrics, want 1 with 1 label", len(family.compiledMetrics))
+	// A metric whose value does not compile is kept, and fails on every object instead of disappearing at load.
+	if len(family.compiledMetrics) != 2 || len(family.compiledMetrics[1].labels) != 1 {
+		t.Fatalf("compile() kept %d metrics, want 2, the second with 1 label", len(family.compiledMetrics))
+	}
+
+	if _, _, err := family.compiledMetrics[0].value.Eval(t.Context(), nil); !errors.Is(err, resolver.ErrInvalidExpression) {
+		t.Errorf("Eval of a value that does not compile error = %v, want ErrInvalidExpression", err)
 	}
 
 	script := &FamilyType{
@@ -548,5 +595,152 @@ func TestFamilyType_evalValueSkipsFailedCELExpression(t *testing.T) {
 	value, expanded, ok, err := family.evalValue(t.Context(), metric, objWithoutConditions, klog.NewKlogr())
 	if err != nil || ok || value != "" || expanded != nil {
 		t.Errorf("evalValue = (%q, %v, %v, %v), want to skip without a value or an error", value, expanded, ok, err)
+	}
+}
+
+// An empty map label must not drop the items another label with the same name already expanded.
+func Test_labelSet_emptyMapKeepsExpandedItems(t *testing.T) {
+	t.Parallel()
+
+	set := labelSet{expanded: map[string][]string{}}
+	set.addValue("tag", listValue(scalarValue("a"), scalarValue("b")))
+	set.addValue("tag", mapValue(map[string]resolver.Value{}))
+
+	if diff := cmp.Diff(map[string][]string{"tag": {"a", "b"}}, set.expanded); diff != "" {
+		t.Errorf("expanded mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// Label names that would make Prometheus reject the scrape must never reach the output, and a label that does not
+// compile must only drop that label, as on main.
+func TestFamilyType_buildMetricStringLabelNames(t *testing.T) {
+	t.Parallel()
+
+	obj := &unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "v1",
+		"kind":       "Pod",
+		"metadata": map[string]interface{}{
+			"name":      "p",
+			"namespace": "n",
+			"labels":    map[string]interface{}{"app": "web", "version": "v2", "1password": "x"},
+		},
+		"spec": map[string]interface{}{
+			"resources": map[string]interface{}{
+				"limits":   map[string]interface{}{"cpu": "1"},
+				"requests": map[string]interface{}{"cpu": "500m"},
+			},
+			"names":  []interface{}{"x", map[string]interface{}{"k": "v"}, "y"},
+			"values": []interface{}{int64(1), int64(2), int64(3)},
+		},
+	}}
+	auto := `group="",version="v1",kind="Pod",name="p",namespace="n"`
+	tests := []struct {
+		name   string
+		labels []v1alpha1.Label
+		value  string
+		want   string
+	}{
+		{
+			name:   "map keys that clash with the automatic labels or are invalid are dropped",
+			labels: []v1alpha1.Label{{Name: "_", Value: "o.metadata.labels"}},
+			value:  "1",
+			want:   `kube_customresource_f{app="web",` + auto + "} 1.000000\n",
+		},
+		{
+			name:   "nested maps sharing a key give one label",
+			labels: []v1alpha1.Label{{Name: "res", Value: "o.spec.resources"}},
+			value:  "1",
+			want:   `kube_customresource_f{rescpu="500m",` + auto + "} 1.000000\n",
+		},
+		{
+			name:   "a label that does not compile only drops that label",
+			labels: []v1alpha1.Label{{Name: "ok", Value: "o.metadata.name"}, {Name: "bad", Value: "o.spec.("}},
+			value:  "1",
+			want:   `kube_customresource_f{ok="p",` + auto + "} 1.000000\n",
+		},
+		{
+			// Main gives the same output: the map item leaves a gap, so only x is paired with a value.
+			name:   "a map item in a label list stops the list",
+			labels: []v1alpha1.Label{{Name: "n", Value: "o.spec.names"}},
+			value:  "o.spec.values",
+			want:   `kube_customresource_f{nk="v",n="x",` + auto + "} 1.000000\n",
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			family := &FamilyType{Family: v1alpha1.Family{Name: "f", Help: "h", Metrics: []v1alpha1.Metric{
+				{Labels: test.labels, Value: test.value, Resolver: v1alpha1.ResolverTypeCEL},
+			}}}
+
+			got, _ := family.buildMetricString(obj)
+			if diff := cmp.Diff(test.want, got); diff != "" {
+				t.Errorf("buildMetricString mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// The CEL counter counts a missing field and an expression that does not compile as errors on every evaluation,
+// as the old Resolve did, so the error-rate alert still fires.
+func TestFamilyType_countsCELErrors(t *testing.T) {
+	t.Parallel()
+
+	counter := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "cel_evaluations_total", Help: "CEL evaluations in this test."}, []string{"namespace", "name", "family", "result"})
+	family := &FamilyType{
+		Family:              v1alpha1.Family{Name: "f", Resolver: v1alpha1.ResolverTypeCEL},
+		celEvaluations:      counter,
+		managedRMMNamespace: "ns",
+		managedRMMName:      "rmm",
+	}
+
+	missing, err := family.compileMetric(&v1alpha1.Metric{Value: "o.spec.missing"})
+	if err != nil {
+		t.Fatalf("compileMetric unexpected error: %v", err)
+	}
+
+	broken, err := family.compileMetric(&v1alpha1.Metric{Value: "o.spec.replicas +"})
+	if err != nil {
+		t.Fatalf("compileMetric unexpected error: %v", err)
+	}
+
+	obj := map[string]any{"spec": map[string]any{}}
+
+	for range 2 {
+		_, _, _, _ = family.evalValue(t.Context(), missing, obj, klog.NewKlogr())
+		_, _, _, _ = family.evalValue(t.Context(), broken, obj, klog.NewKlogr())
+	}
+
+	if got := testutil.ToFloat64(counter.WithLabelValues("ns", "rmm", "f", "error")); got != 4 {
+		t.Errorf("error count = %v, want 4", got)
+	}
+
+	if got := testutil.ToFloat64(counter.WithLabelValues("ns", "rmm", "f", "success")); got != 0 {
+		t.Errorf("success count = %v, want 0", got)
+	}
+}
+
+// Store labels are inherited once in buildStore; handling an object must not append them to the family again.
+func TestStoreType_generateMetricsKeepsFamilyLabels(t *testing.T) {
+	t.Parallel()
+
+	family := &FamilyType{Family: v1alpha1.Family{
+		Name:     "f",
+		Help:     "h",
+		Resolver: v1alpha1.ResolverTypeCEL,
+		Labels:   []v1alpha1.Label{{Name: "team", Value: "o.metadata.name"}},
+		Metrics:  []v1alpha1.Metric{{Value: "1"}},
+	}}
+	store := newStore(klog.NewKlogr(), nil, []*FamilyType{family}, v1alpha1.ResolverTypeCEL, []v1alpha1.Label{{Name: "team", Value: "o.metadata.name"}}, 0, 0)
+	obj := &unstructured.Unstructured{Object: map[string]interface{}{"metadata": map[string]interface{}{"name": "p"}}}
+
+	for range 3 {
+		store.generateMetricsForObject(obj)
+	}
+
+	if got := len(family.Labels); got != 1 {
+		t.Errorf("len(family.Labels) = %d after 3 objects, want 1", got)
 	}
 }
