@@ -1120,7 +1120,7 @@ func TestStarlarkResolver_EvalStepLimit(t *testing.T) {
 func TestStarlarkResolver_EvalUserFailIsNotBudget(t *testing.T) {
 	t.Parallel()
 
-	compiled, err := NewStarlarkResolver(klog.NewKlogr(), "", time.Second, 1000).Compile(`fail("too many steps")`)
+	compiled, err := NewStarlarkResolver(klog.NewKlogr(), "", time.Second, 1000).Compile("fail(\"too many steps\")\nfamilies = []\n")
 	if err != nil {
 		t.Fatalf("Compile unexpected error: %v", err)
 	}
@@ -1143,5 +1143,117 @@ func TestStarlarkResolver_EvalTimeout(t *testing.T) {
 
 	if _, err := compiled.Eval(t.Context(), map[string]interface{}{}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("Eval error = %v, want context.DeadlineExceeded", err)
+	}
+}
+
+func TestStarlarkResolver_EvalReturnsAtDeadlineInBuiltin(t *testing.T) {
+	t.Parallel()
+
+	// One built-in call runs for seconds without a step boundary, so the thread only sees the cancel
+	// when the call ends. Eval must still return at the deadline.
+	sr := NewStarlarkResolver(klog.NewKlogr(), "", 50*time.Millisecond, 100000000)
+
+	compiled, err := sr.Compile("x = all(range(1, 100000000))\nfamilies = []\n")
+	if err != nil {
+		t.Fatalf("Compile unexpected error: %v", err)
+	}
+
+	start := time.Now()
+	_, err = compiled.Eval(t.Context(), map[string]interface{}{})
+
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("Eval error = %v, want context.DeadlineExceeded", err)
+	}
+
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Errorf("Eval returned after %v, want it to return at the 50ms deadline", elapsed)
+	}
+}
+
+func TestStarlarkResolver_EvalAlreadyCancelled(t *testing.T) {
+	t.Parallel()
+
+	compiled, err := NewStarlarkResolver(klog.NewKlogr(), "", time.Second, 1000).Compile("families = []\n")
+	if err != nil {
+		t.Fatalf("Compile unexpected error: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	// A short script used to win the race against the watcher and report success most of the time.
+	for range 100 {
+		if _, err := compiled.Eval(ctx, map[string]interface{}{}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("Eval error = %v, want context.Canceled", err)
+		}
+	}
+}
+
+func TestStarlarkResolver_CompileRequiresFamilies(t *testing.T) {
+	t.Parallel()
+
+	sr := NewStarlarkResolver(klog.NewKlogr(), "", time.Second, 1000)
+
+	compiled, err := sr.Compile("fams = []\n")
+	if !errors.Is(err, ErrInvalidExpression) {
+		t.Errorf("Compile without families error = %v, want ErrInvalidExpression", err)
+	}
+
+	// A nil *starlarkScript inside a non-nil interface would pass this check and panic in Eval.
+	if compiled != nil {
+		t.Errorf("Compile of a bad script returned a non-nil Script %#v", compiled)
+	}
+
+	if _, err := sr.Compile("if False:\n    families = []\n"); err != nil {
+		t.Errorf("Compile with a conditional families unexpected error: %v", err)
+	}
+}
+
+func TestStarlarkResolver_StepLimitKeepsBacktrace(t *testing.T) {
+	t.Parallel()
+
+	sr := NewStarlarkResolver(klog.NewKlogr(), "", 5*time.Second, 1000)
+
+	compiled, err := sr.Compile("def f():\n    x = 0\n    for i in range(100000):\n        x = x + 1\nf()\nfamilies = []\n")
+	if err != nil {
+		t.Fatalf("Compile unexpected error: %v", err)
+	}
+
+	_, err = compiled.Eval(t.Context(), map[string]interface{}{})
+	if !errors.Is(err, ErrBudgetExceeded) || !strings.Contains(err.Error(), "script.star:") {
+		t.Errorf("Eval error = %v, want ErrBudgetExceeded with a script.star backtrace", err)
+	}
+
+	if strings.Contains(err.Error(), "starlark: starlark") {
+		t.Errorf("Eval error = %q, want the starlark prefix once", err)
+	}
+}
+
+func TestStarlarkResolver_ScriptErrorAfterCancelIsKept(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	// The watcher fired, but the run failed on its own error: report that error, not the context's.
+	script := &starlarkScript{resolver: NewStarlarkResolver(klog.NewKlogr(), "", time.Second, 1000)}
+
+	err := script.classifyError(ctx, errors.New("key \"x\" not in dict"), false, true)
+	if errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "not in dict") {
+		t.Errorf("classifyError = %v, want the script's own error", err)
+	}
+}
+
+func TestNewStarlarkResolver_NonPositiveLimitsUseDefaults(t *testing.T) {
+	t.Parallel()
+
+	sr := NewStarlarkResolver(klog.NewKlogr(), "", -time.Second, -1)
+
+	if want := time.Duration(StarlarkDefaultTimeout) * time.Second; sr.timeout != want {
+		t.Errorf("timeout = %v, want the default %v", sr.timeout, want)
+	}
+
+	if sr.maxSteps != StarlarkDefaultMaxSteps {
+		t.Errorf("maxSteps = %d, want the default %d", sr.maxSteps, StarlarkDefaultMaxSteps)
 	}
 }

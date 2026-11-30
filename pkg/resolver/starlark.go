@@ -63,11 +63,12 @@ type StarlarkResolver struct {
 
 // NewStarlarkResolver creates a new StarlarkResolver.
 func NewStarlarkResolver(logger klog.Logger, script string, timeout time.Duration, maxSteps int) *StarlarkResolver {
-	if timeout == 0 {
+	// A zero or negative limit falls back to the default, so the resolver always has the bounds Traits declares.
+	if timeout <= 0 {
 		timeout = time.Duration(StarlarkDefaultTimeout) * time.Second
 	}
 
-	if maxSteps == 0 {
+	if maxSteps <= 0 {
 		maxSteps = StarlarkDefaultMaxSteps
 	}
 
