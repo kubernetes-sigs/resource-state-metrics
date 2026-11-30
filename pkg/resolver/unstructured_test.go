@@ -233,6 +233,60 @@ func TestUnstructuredResolver_Eval(t *testing.T) {
 	}
 }
 
+func TestUnstructuredResolver_EvalNumericLiteral(t *testing.T) {
+	t.Parallel()
+
+	obj := map[string]interface{}{
+		"inf":    "from field",
+		"fields": "bar",
+	}
+	tests := []struct {
+		name  string
+		query string
+		want  string
+	}{
+		{name: "literal with no such field", query: "1", want: "1"},
+		{name: "literal with empty segments", query: "1.", want: "1."},
+		{name: "literal walking through a string", query: "1.5", want: "1.5"},
+		{name: "field named like a literal wins", query: "inf", want: "from field"},
+		{name: "literal-like name with no field", query: "NaN", want: "NaN"},
+	}
+
+	resolver := NewUnstructuredResolver(klog.NewKlogr())
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			expr, err := resolver.Compile(tt.query)
+			if err != nil {
+				t.Fatalf("Compile(%q) unexpected error: %v", tt.query, err)
+			}
+
+			got, found, err := expr.Eval(t.Context(), obj)
+			if err != nil || !found {
+				t.Fatalf("Eval(%q) = found %v, error %v, want found and no error", tt.query, found, err)
+			}
+
+			if diff := cmp.Diff(Value{Kind: KindScalar, Scalar: tt.want}, got); diff != "" {
+				t.Errorf("Eval(%q) mismatch (-want +got):\n%s", tt.query, diff)
+			}
+		})
+	}
+
+	expr, err := resolver.Compile("1")
+	if err != nil {
+		t.Fatalf("Compile unexpected error: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	if _, found, err := expr.Eval(ctx, obj); found || !errors.Is(err, context.Canceled) {
+		t.Errorf("Eval with cancelled context = found %v, error %v, want context.Canceled", found, err)
+	}
+}
+
 func TestUnstructuredResolver_EvalCancelled(t *testing.T) {
 	t.Parallel()
 

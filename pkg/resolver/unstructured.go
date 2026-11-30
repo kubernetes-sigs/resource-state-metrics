@@ -44,12 +44,14 @@ func NewUnstructuredResolver(logger klog.Logger) *UnstructuredResolver {
 
 // Compile splits expr into a dotted field path.
 // It returns an error wrapping ErrInvalidExpression if expr is empty or contains an empty path segment.
+// A numeric literal is still looked up as a field first, and only stands for itself when no such field exists.
 func (ur *UnstructuredResolver) Compile(expr string) (Expression, error) {
+	path := strings.Split(expr, ".")
+
 	if _, err := strconv.ParseFloat(expr, 64); err == nil {
-		return constantExpression{value: expr}, nil
+		return &constantExpression{value: expr, field: &unstructuredExpression{path: path}}, nil
 	}
 
-	path := strings.Split(expr, ".")
 	for _, segment := range path {
 		if segment == "" {
 			return nil, fmt.Errorf("%w: empty segment in path %q", ErrInvalidExpression, expr)
@@ -69,13 +71,25 @@ type unstructuredExpression struct {
 	path []string
 }
 
-// constantExpression is a numeric literal used as a metric value, which a dotted path can never be.
+// constantExpression is a numeric literal used as a metric value, such as "1".
+// ParseFloat also accepts names like "inf" and "nan", so the literal only applies when the object has no field of that name.
 type constantExpression struct {
 	value string
+	field *unstructuredExpression
 }
 
-// Eval returns the literal for every object.
-func (ce constantExpression) Eval(_ context.Context, _ map[string]any) (Value, bool, error) {
+// Eval returns the field named by the literal if the object has one, and the literal itself otherwise.
+func (ce *constantExpression) Eval(ctx context.Context, obj map[string]any) (Value, bool, error) {
+	value, found, err := ce.field.Eval(ctx, obj)
+	if err != nil && ctx.Err() != nil {
+		// A cancelled call never reports success, not even the literal.
+		return Value{}, false, err
+	}
+
+	if err == nil && found {
+		return value, true, nil
+	}
+
 	return Value{Kind: KindScalar, Scalar: ce.value}, true, nil
 }
 
