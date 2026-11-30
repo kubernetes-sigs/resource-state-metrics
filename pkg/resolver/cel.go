@@ -303,6 +303,11 @@ func (cr *CELResolver) evaluateProgram(ctx context.Context, program cel.Program,
 }
 
 func (cr *CELResolver) addCostLogging(logger klog.Logger, evalDetails *cel.EvalDetails) {
+	// Skip building the logger on the per-object path unless the line will be written.
+	if !logger.V(4).Enabled() {
+		return
+	}
+
 	logger = logger.WithValues("costLimit", cr.costLimit, "timeout", cr.timeout)
 	if evalDetails != nil {
 		logger = logger.WithValues("queryCost", *evalDetails.ActualCost())

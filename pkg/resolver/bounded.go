@@ -22,7 +22,9 @@ import (
 	"time"
 )
 
-// bounded runs fn under a context that expires after timeout, with no deadline when timeout is zero, and cancels it on return.
+// bounded runs fn under a context that expires after timeout, and cancels it on return.
+// A zero or negative timeout means no deadline, so only the caller's context and the resolver's own
+// cost or step limit bound the run. Before bounded, a zero timeout expired at once.
 // Errors are prefixed with the resolver name so a log line says which resolver failed.
 func bounded(ctx context.Context, timeout time.Duration, resolver string, fn func(context.Context) error) error {
 	var cancel context.CancelFunc
