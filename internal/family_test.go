@@ -404,6 +404,26 @@ func Test_labelSet_addValue(t *testing.T) {
 			wantExpanded: map[string][]string{"tag": {"a"}},
 		},
 		{
+			// As the old CEL flattening did: every map of a list lands in one label map, later keys overwrite.
+			name:  "a list of maps adds every map, a later map overwriting an earlier one",
+			label: "_",
+			value: listValue(
+				mapValue(map[string]resolver.Value{"type": scalarValue("Ready"), "status": scalarValue("True")}),
+				mapValue(map[string]resolver.Value{"type": scalarValue("Synced"), "status": scalarValue("False"), "reason": scalarValue("Err")}),
+			),
+			wantKeys:     []string{"reason", "status", "type"},
+			wantValues:   []string{"Err", "False", "Synced"},
+			wantExpanded: map[string][]string{"_": nil},
+		},
+		{
+			name:         "a map after the stop still adds its labels, but no more items",
+			label:        "tag",
+			value:        listValue(scalarValue("a"), mapValue(map[string]resolver.Value{"k": scalarValue("v")}), scalarValue("c"), mapValue(map[string]resolver.Value{"k": scalarValue("w")})),
+			wantKeys:     []string{"tagk"},
+			wantValues:   []string{"w"},
+			wantExpanded: map[string][]string{"tag": {"a"}},
+		},
+		{
 			name:         "stop in a nested list stops the outer list",
 			label:        "tag",
 			value:        listValue(listValue(scalarValue("a"), resolver.Value{}, scalarValue("c")), listValue(scalarValue("d"))),
@@ -632,6 +652,13 @@ func TestFamilyType_buildMetricStringLabelNames(t *testing.T) {
 			"names":  []interface{}{"x", map[string]interface{}{"k": "v"}, "y"},
 			"values": []interface{}{int64(1), int64(2), int64(3)},
 		},
+		"status": map[string]interface{}{
+			"conditions": []interface{}{
+				map[string]interface{}{"type": "Ready", "status": "True"},
+				map[string]interface{}{"type": "Synced", "status": "False", "reason": "Err"},
+			},
+			"tags": []interface{}{"a", "b"},
+		},
 	}}
 	auto := `group="",version="v1",kind="Pod",name="p",namespace="n"`
 	tests := []struct {
@@ -657,6 +684,14 @@ func TestFamilyType_buildMetricStringLabelNames(t *testing.T) {
 			labels: []v1alpha1.Label{{Name: "ok", Value: "o.metadata.name"}, {Name: "bad", Value: "o.spec.("}},
 			value:  "1",
 			want:   `kube_customresource_f{ok="p",` + auto + "} 1.000000\n",
+		},
+		{
+			// Main gives the same output: the last condition's keys win, the tags list expands alongside.
+			name:   "a list of maps keeps the last map's keys, as on main",
+			labels: []v1alpha1.Label{{Name: "_", Value: "o.status"}},
+			value:  "1",
+			want: `kube_customresource_f{reason="Err",status="False",type="Synced",_="a",` + auto + "} 1.000000\n" +
+				`kube_customresource_f{reason="Err",status="False",type="Synced",_="b",` + auto + "} 1.000000\n",
 		},
 		{
 			// Main gives the same output: the map item leaves a gap, so only x is paired with a value.
@@ -719,6 +754,13 @@ func TestFamilyType_countsCELErrors(t *testing.T) {
 
 	if got := testutil.ToFloat64(counter.WithLabelValues("ns", "rmm", "f", "success")); got != 0 {
 		t.Errorf("success count = %v, want 0", got)
+	}
+
+	// A caller cancellation is not counted at all, so a shutdown does not show up as errors.
+	family.countEvaluation(v1alpha1.ResolverTypeCEL, false, context.Canceled)
+
+	if got := testutil.ToFloat64(counter.WithLabelValues("ns", "rmm", "f", "error")); got != 4 {
+		t.Errorf("error count = %v after a cancellation, want it unchanged at 4", got)
 	}
 }
 
