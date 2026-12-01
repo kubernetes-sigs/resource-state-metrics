@@ -149,8 +149,6 @@ func NewController(
 }
 
 // Run starts the controller and blocks until the context is cancelled.
-//
-//nolint:funlen // metric registration + server setup is a single cohesive startup sequence
 func (c *Controller) Run(ctx context.Context, workers int) error {
 	defer utilruntime.HandleCrash()
 	defer c.workqueue.ShutDown()
@@ -172,93 +170,7 @@ func (c *Controller) Run(ctx context.Context, workers int) error {
 		collectors.NewProcessCollector(collectors.ProcessCollectorOpts{Namespace: version.ControllerName.ToSnakeCase(), ReportErrors: true}),
 	)
 
-	namespace := version.ControllerName.ToSnakeCase()
-	c.requestDurationVec = promauto.With(registry).NewHistogramVec(prometheus.HistogramOpts{
-		Namespace: namespace,
-		Name:      "http_request_duration_seconds",
-		Help:      "A histogram of requests for the main server's metrics endpoint.",
-		Buckets:   prometheus.DefBuckets,
-	}, []string{"method", "code"})
-
-	c.resourcesMonitored = promauto.With(registry).NewGaugeVec(prometheus.GaugeOpts{
-		Namespace: namespace,
-		Name:      "resources_monitored_info",
-		Help:      "Information about ResourceMetricsMonitor resources currently being monitored.",
-	}, []string{"namespace", "name"})
-
-	c.eventsProcessed = promauto.With(registry).NewCounterVec(prometheus.CounterOpts{
-		Namespace: namespace,
-		Name:      "events_processed_total",
-		Help:      "Total number of events processed by type and status.",
-	}, []string{"namespace", "name", "event_type", "status"})
-
-	c.evaluations = newEvaluationCounters(registry, namespace)
-
-	c.familyCardinality = promauto.With(registry).NewGaugeVec(prometheus.GaugeOpts{
-		Namespace: namespace,
-		Name:      "family_cardinality",
-		Help:      "Current cardinality (number of time series) per metric family.",
-	}, []string{"namespace", "name", "store", "family"})
-
-	c.familyCardinalityLimit = promauto.With(registry).NewGaugeVec(prometheus.GaugeOpts{
-		Namespace: namespace,
-		Name:      "family_cardinality_limit",
-		Help:      "Configured cardinality limit per metric family. 0 means unlimited.",
-	}, []string{"namespace", "name", "store", "family"})
-
-	c.storeCardinality = promauto.With(registry).NewGaugeVec(prometheus.GaugeOpts{
-		Namespace: namespace,
-		Name:      "store_cardinality",
-		Help:      "Current cardinality (number of time series) per store.",
-	}, []string{"namespace", "name", "store"})
-
-	c.storeCardinalityLimit = promauto.With(registry).NewGaugeVec(prometheus.GaugeOpts{
-		Namespace: namespace,
-		Name:      "store_cardinality_limit",
-		Help:      "Configured cardinality limit per store. 0 means unlimited.",
-	}, []string{"namespace", "name", "store"})
-
-	c.resourceCardinality = promauto.With(registry).NewGaugeVec(prometheus.GaugeOpts{
-		Namespace: namespace,
-		Name:      "resource_cardinality",
-		Help:      "Current cardinality (number of time series) per ResourceMetricsMonitor.",
-	}, []string{"namespace", "name"})
-
-	c.resourceCardinalityLimit = promauto.With(registry).NewGaugeVec(prometheus.GaugeOpts{
-		Namespace: namespace,
-		Name:      "resource_cardinality_limit",
-		Help:      "Configured cardinality limit per ResourceMetricsMonitor. 0 means unlimited.",
-	}, []string{"namespace", "name"})
-
-	c.globalCardinality = promauto.With(registry).NewGauge(prometheus.GaugeOpts{
-		Namespace: namespace,
-		Name:      "global_cardinality",
-		Help:      "Current total cardinality (number of time series) across all ResourceMetricsMonitors.",
-	})
-
-	c.globalCardinalityLimit = promauto.With(registry).NewGauge(prometheus.GaugeOpts{
-		Namespace: namespace,
-		Name:      "global_cardinality_limit",
-		Help:      "Configured global cardinality limit across all ResourceMetricsMonitors. 0 means unlimited.",
-	})
-
-	c.cardinalityExceeded = promauto.With(registry).NewCounterVec(prometheus.CounterOpts{
-		Namespace: namespace,
-		Name:      "cardinality_exceeded_total",
-		Help:      "Total number of times cardinality thresholds were exceeded.",
-	}, []string{"namespace", "name", "level", "entity"})
-
-	c.duplicateStores = promauto.With(registry).NewGaugeVec(prometheus.GaugeOpts{
-		Namespace: namespace,
-		Name:      "duplicate_stores",
-		Help:      "Current number of duplicate stores detected (same GVK from wildcard expansion or explicit config). Resets to 0 when config is fixed.",
-	}, []string{"namespace", "name", "store"})
-
-	c.duplicateFamilies = promauto.With(registry).NewGaugeVec(prometheus.GaugeOpts{
-		Namespace: namespace,
-		Name:      "duplicate_families",
-		Help:      "Current number of stores sharing the same family name. Resets to 0 when config is fixed.",
-	}, []string{"namespace", "name", "family"})
+	c.registerMetrics(registry)
 
 	selfAddr := net.JoinHostPort(*c.options.SelfHost, strconv.Itoa(*c.options.SelfPort))
 	mainAddr := net.JoinHostPort(*c.options.MainHost, strconv.Itoa(*c.options.MainPort))
@@ -302,6 +214,99 @@ func (c *Controller) Run(ctx context.Context, workers int) error {
 	}
 
 	return nil
+}
+
+// registerMetrics creates the controller's own metrics and registers them with registerer.
+//
+//nolint:funlen // one declaration per metric, splitting it up would only scatter them
+func (c *Controller) registerMetrics(registerer prometheus.Registerer) {
+	namespace := version.ControllerName.ToSnakeCase()
+	c.requestDurationVec = promauto.With(registerer).NewHistogramVec(prometheus.HistogramOpts{
+		Namespace: namespace,
+		Name:      "http_request_duration_seconds",
+		Help:      "A histogram of requests for the main server's metrics endpoint.",
+		Buckets:   prometheus.DefBuckets,
+	}, []string{"method", "code"})
+
+	c.resourcesMonitored = promauto.With(registerer).NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Name:      "resources_monitored_info",
+		Help:      "Information about ResourceMetricsMonitor resources currently being monitored.",
+	}, []string{"namespace", "name"})
+
+	c.eventsProcessed = promauto.With(registerer).NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "events_processed_total",
+		Help:      "Total number of events processed by type and status.",
+	}, []string{"namespace", "name", "event_type", "status"})
+
+	c.evaluations = newEvaluationCounters(registerer, namespace)
+
+	c.familyCardinality = promauto.With(registerer).NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Name:      "family_cardinality",
+		Help:      "Current cardinality (number of time series) per metric family.",
+	}, []string{"namespace", "name", "store", "family"})
+
+	c.familyCardinalityLimit = promauto.With(registerer).NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Name:      "family_cardinality_limit",
+		Help:      "Configured cardinality limit per metric family. 0 means unlimited.",
+	}, []string{"namespace", "name", "store", "family"})
+
+	c.storeCardinality = promauto.With(registerer).NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Name:      "store_cardinality",
+		Help:      "Current cardinality (number of time series) per store.",
+	}, []string{"namespace", "name", "store"})
+
+	c.storeCardinalityLimit = promauto.With(registerer).NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Name:      "store_cardinality_limit",
+		Help:      "Configured cardinality limit per store. 0 means unlimited.",
+	}, []string{"namespace", "name", "store"})
+
+	c.resourceCardinality = promauto.With(registerer).NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Name:      "resource_cardinality",
+		Help:      "Current cardinality (number of time series) per ResourceMetricsMonitor.",
+	}, []string{"namespace", "name"})
+
+	c.resourceCardinalityLimit = promauto.With(registerer).NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Name:      "resource_cardinality_limit",
+		Help:      "Configured cardinality limit per ResourceMetricsMonitor. 0 means unlimited.",
+	}, []string{"namespace", "name"})
+
+	c.globalCardinality = promauto.With(registerer).NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Name:      "global_cardinality",
+		Help:      "Current total cardinality (number of time series) across all ResourceMetricsMonitors.",
+	})
+
+	c.globalCardinalityLimit = promauto.With(registerer).NewGauge(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Name:      "global_cardinality_limit",
+		Help:      "Configured global cardinality limit across all ResourceMetricsMonitors. 0 means unlimited.",
+	})
+
+	c.cardinalityExceeded = promauto.With(registerer).NewCounterVec(prometheus.CounterOpts{
+		Namespace: namespace,
+		Name:      "cardinality_exceeded_total",
+		Help:      "Total number of times cardinality thresholds were exceeded.",
+	}, []string{"namespace", "name", "level", "entity"})
+
+	c.duplicateStores = promauto.With(registerer).NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Name:      "duplicate_stores",
+		Help:      "Current number of duplicate stores detected (same GVK from wildcard expansion or explicit config). Resets to 0 when config is fixed.",
+	}, []string{"namespace", "name", "store"})
+
+	c.duplicateFamilies = promauto.With(registerer).NewGaugeVec(prometheus.GaugeOpts{
+		Namespace: namespace,
+		Name:      "duplicate_families",
+		Help:      "Current number of stores sharing the same family name. Resets to 0 when config is fixed.",
+	}, []string{"namespace", "name", "family"})
 }
 
 func (c *Controller) registerEventHandlers(logger klog.Logger) {
