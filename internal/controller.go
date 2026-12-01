@@ -93,6 +93,7 @@ type Controller struct {
 	workqueue                workqueue.TypedRateLimitingInterface[[2]string]
 	recorder                 record.EventRecorder
 	stores                   sync.Map
+	storeCancels             sync.Map // types.UID -> context.CancelFunc stopping the reflectors of that monitor's stores
 	options                  *options.Options
 	globalCardinalityManager *GlobalCardinalityManager
 
