@@ -93,7 +93,7 @@ type Controller struct {
 	workqueue                workqueue.TypedRateLimitingInterface[[2]string]
 	recorder                 record.EventRecorder
 	stores                   sync.Map
-	storeCancels             sync.Map // types.UID -> context.CancelFunc stopping the reflectors of that monitor's stores
+	storeInstalls            *storeInstalls
 	options                  *options.Options
 	globalCardinalityManager *GlobalCardinalityManager
 
@@ -136,6 +136,7 @@ func NewController(
 		rsmInformerFactory: informers.NewSharedInformerFactory(rsmClientset, 0),
 		workqueue:          workqueue.NewTypedRateLimitingQueue[[2]string](ratelimiter),
 		recorder:           recorder,
+		storeInstalls:      newStoreInstalls(),
 		options:            options,
 		globalCardinalityManager: NewGlobalCardinalityManager(
 			*options.GlobalCardinalityLimit,

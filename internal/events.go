@@ -27,7 +27,6 @@ import (
 	"github.com/kubernetes-sigs/resource-state-metrics/internal/version"
 	"github.com/kubernetes-sigs/resource-state-metrics/pkg/apis/resourcestatemetrics/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/klog/v2"
@@ -133,17 +132,9 @@ func (c *Controller) processEvent(ctx context.Context, stores *sync.Map, event s
 }
 
 func (c *Controller) processAddOrUpdate(ctx context.Context, stores *sync.Map, _ string, resource *v1alpha1.ResourceMetricsMonitor, emitDone <-chan struct{}) error {
-	stores.Delete(resource.GetUID())
-
-	// The stores are rebuilt from scratch, so the reflectors of the previous ones have to stop. They run on a context
-	// that belongs to this monitor, not on the worker's, which only ends when the controller stops. Swap keeps this
-	// safe when an add and an update of the same monitor run on two workers: each build cancels the one before it.
+	// The new stores get a context of their own, so their reflectors stop when they are replaced or the monitor is
+	// deleted, and not only when the controller stops.
 	ctx, cancel := context.WithCancel(ctx)
-	if previous, loaded := c.storeCancels.Swap(resource.GetUID(), cancel); loaded {
-		if previous, ok := previous.(context.CancelFunc); ok {
-			previous()
-		}
-	}
 
 	configurerInstance := newConfigurer(
 		c.dynamicClientset,
@@ -160,7 +151,13 @@ func (c *Controller) processAddOrUpdate(ctx context.Context, stores *sync.Map, _
 		c.duplicateFamilies,
 	)
 
-	configurerInstance.build(ctx, stores)
+	built := configurerInstance.build(ctx)
+	if !c.storeInstalls.install(stores, resource.GetUID(), resource.GetGeneration(), built, cancel) {
+		klog.FromContext(ctx).V(1).Info("Discarding stores built from an older spec", "resource", klog.KObj(resource), "generation", resource.GetGeneration())
+
+		return nil
+	}
+
 	c.resourcesMonitored.WithLabelValues(resource.GetNamespace(), resource.GetName()).Set(1)
 
 	// The goroutine waits for all store reflectors to complete their initial list (synced)
@@ -170,17 +167,11 @@ func (c *Controller) processAddOrUpdate(ctx context.Context, stores *sync.Map, _
 	// cycles from overwriting each other's changes.
 	go func() {
 		_ = wait.PollUntilContextTimeout(ctx, cardinalityPollInterval, cardinalityPollTimeout, true, func(_ context.Context) (bool, error) {
-			storesI, ok := stores.Load(resource.GetUID())
-			if !ok {
+			if len(built) == 0 {
 				return false, nil
 			}
 
-			storesList, ok := storesI.([]*StoreType)
-			if !ok || len(storesList) == 0 {
-				return false, nil
-			}
-
-			for _, store := range storesList {
+			for _, store := range built {
 				if !store.IsSynced() {
 					return false, nil
 				}
@@ -207,18 +198,8 @@ func (c *Controller) processAddOrUpdate(ctx context.Context, stores *sync.Map, _
 	return nil
 }
 
-// stopReflectors stops the reflectors of the stores that were built for the monitor with this UID, if there are any.
-func (c *Controller) stopReflectors(uid types.UID) {
-	if cancel, ok := c.storeCancels.LoadAndDelete(uid); ok {
-		if cancel, ok := cancel.(context.CancelFunc); ok {
-			cancel()
-		}
-	}
-}
-
 func (c *Controller) processDelete(stores *sync.Map, resource *v1alpha1.ResourceMetricsMonitor) error {
-	stores.Delete(resource.GetUID())
-	c.stopReflectors(resource.GetUID())
+	c.storeInstalls.remove(stores, resource.GetUID())
 	c.resourcesMonitored.DeleteLabelValues(resource.GetNamespace(), resource.GetName())
 	c.evaluations.forget(resource.GetNamespace(), resource.GetName())
 

@@ -90,9 +90,9 @@ func waitForWatches(t *testing.T, wc *watchCounter, n int) {
 	}
 }
 
-// waitForOpenWatches polls until want watches are open, and returns the last count it saw.
-func waitForOpenWatches(wc *watchCounter, want int, timeout time.Duration) int {
-	deadline := time.Now().Add(timeout)
+// waitForOpenWatches polls for up to five seconds until want watches are open, and returns the last count it saw.
+func waitForOpenWatches(wc *watchCounter, want int) int {
+	deadline := time.Now().Add(5 * time.Second)
 
 	for {
 		got := wc.open()
@@ -104,21 +104,22 @@ func waitForOpenWatches(wc *watchCounter, want int, timeout time.Duration) int {
 	}
 }
 
-// The reflectors of a ResourceMetricsMonitor must stop when its stores are rebuilt on a spec update or removed on
-// delete, so that there is exactly one set of watches per active monitor.
-func TestController_reflectorsStopWithTheirMonitor(t *testing.T) {
-	t.Parallel()
-
-	ctx := t.Context()
-
-	monitor := &v1alpha1.ResourceMetricsMonitor{
-		ObjectMeta: metav1.ObjectMeta{Name: "rmm", Namespace: "default", UID: "rmm-uid", ResourceVersion: "1"},
+// newFooMonitor returns a monitor with one unstructured store for Foos, whose family help text tells builds apart.
+func newFooMonitor(generation int64, help string) *v1alpha1.ResourceMetricsMonitor {
+	return &v1alpha1.ResourceMetricsMonitor{
+		ObjectMeta: metav1.ObjectMeta{Name: "rmm", Namespace: "default", UID: "rmm-uid", ResourceVersion: "1", Generation: generation},
 		Spec: v1alpha1.ResourceMetricsMonitorSpec{Configuration: v1alpha1.Configuration{Stores: []v1alpha1.Store{{
 			Group: "samplecontroller.k8s.io", Version: "v1alpha1", Kind: "Foo", Resource: "foos",
 			Resolver: v1alpha1.ResolverTypeUnstructured,
-			Families: []v1alpha1.Family{{Name: "foos", Help: "v1", Metrics: []v1alpha1.Metric{{Value: "1"}}}},
+			Families: []v1alpha1.Family{{Name: "foos", Help: help, Metrics: []v1alpha1.Metric{{Value: "1"}}}},
 		}}}},
 	}
+}
+
+// newTestController returns a controller with fake clients whose dynamic client counts the Foo watches it hands out.
+// It isn't started: tests drive processAddOrUpdate and processDelete directly.
+func newTestController(t *testing.T, monitor *v1alpha1.ResourceMetricsMonitor) (*Controller, *watchCounter) {
+	t.Helper()
 
 	foos := schema.GroupVersionResource{Group: "samplecontroller.k8s.io", Version: "v1alpha1", Resource: "foos"}
 	dynamicClient := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{foos: "FooList"})
@@ -131,9 +132,20 @@ func TestController_reflectorsStopWithTheirMonitor(t *testing.T) {
 	opts := &options.Options{Workers: &workers}
 	opts.Read()
 
-	controller := NewController(ctx, opts, kubeClient, rsmfake.NewSimpleClientset(monitor), dynamicClient, kubeClient.Discovery())
-
+	controller := NewController(t.Context(), opts, kubeClient, rsmfake.NewSimpleClientset(monitor), dynamicClient, kubeClient.Discovery())
 	controller.registerMetrics(prometheus.NewRegistry())
+
+	return controller, watches
+}
+
+// The reflectors of a ResourceMetricsMonitor must stop when its stores are rebuilt on a spec update or removed on
+// delete, so that there is exactly one set of watches per active monitor.
+func TestController_reflectorsStopWithTheirMonitor(t *testing.T) {
+	t.Parallel()
+
+	ctx := t.Context()
+	monitor := newFooMonitor(1, "v1")
+	controller, watches := newTestController(t, monitor)
 
 	emitDone := make(chan struct{})
 	close(emitDone)
@@ -144,15 +156,13 @@ func TestController_reflectorsStopWithTheirMonitor(t *testing.T) {
 
 	waitForWatches(t, watches, 1)
 
-	if got := waitForOpenWatches(watches, 1, 5*time.Second); got != 1 {
+	if got := waitForOpenWatches(watches, 1); got != 1 {
 		t.Fatalf("after add: %d open watches, want 1", got)
 	}
 
 	// A spec change rebuilds the stores. The old reflector must stop.
 	for i := range 3 {
-		updated := monitor.DeepCopy()
-		updated.ResourceVersion = "2"
-		updated.Spec.Configuration.Stores[0].Families[0].Help = "v" + string(rune('2'+i))
+		updated := newFooMonitor(int64(i+2), "v"+string(rune('2'+i)))
 
 		if err := controller.processAddOrUpdate(ctx, &controller.stores, "updateEvent", updated, emitDone); err != nil {
 			t.Fatalf("processAddOrUpdate (update %d): %v", i+1, err)
@@ -162,7 +172,7 @@ func TestController_reflectorsStopWithTheirMonitor(t *testing.T) {
 		waitForWatches(t, watches, i+2)
 	}
 
-	if got := waitForOpenWatches(watches, 1, 5*time.Second); got != 1 {
+	if got := waitForOpenWatches(watches, 1); got != 1 {
 		t.Errorf("after 3 spec updates: %d open watches, want 1 (the old reflectors are still running)", got)
 	}
 
@@ -171,7 +181,7 @@ func TestController_reflectorsStopWithTheirMonitor(t *testing.T) {
 		t.Fatalf("processDelete: %v", err)
 	}
 
-	if got := waitForOpenWatches(watches, 0, 5*time.Second); got != 0 {
+	if got := waitForOpenWatches(watches, 0); got != 0 {
 		t.Errorf("after delete: %d open watches, want 0 (no reflector was stopped)", got)
 	}
 }

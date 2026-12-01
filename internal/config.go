@@ -19,7 +19,6 @@ package internal
 import (
 	"context"
 	"errors"
-	"sync"
 	"time"
 
 	"github.com/kubernetes-sigs/resource-state-metrics/pkg/apis/resourcestatemetrics/v1alpha1"
@@ -32,8 +31,8 @@ import (
 
 // configure defines behaviours for working with configuration(s).
 type configure interface {
-	// build builds the given configuration.
-	build(ctx context.Context, stores *sync.Map)
+	// build builds the stores for the given configuration and starts their reflectors on ctx.
+	build(ctx context.Context) []*StoreType
 }
 
 // configurer knows how to work with RMM configurations.
@@ -94,7 +93,7 @@ func storeKey(store *v1alpha1.Store) string {
 }
 
 // build constructs the metric stores from the parsed configuration.
-func (c *configurer) build(ctx context.Context, stores *sync.Map) {
+func (c *configurer) build(ctx context.Context) []*StoreType {
 	logger := klog.FromContext(ctx)
 
 	// First pass: expand all wildcards and collect store configs
@@ -181,7 +180,7 @@ func (c *configurer) build(ctx context.Context, stores *sync.Map) {
 		builtStores = append(builtStores, s)
 	}
 
-	stores.Store(c.resource.GetUID(), builtStores)
+	return builtStores
 }
 
 func (c *configurer) buildStoreFromConfig(ctx context.Context, store *v1alpha1.Store) *StoreType {
