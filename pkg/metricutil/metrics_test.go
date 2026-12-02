@@ -70,7 +70,15 @@ func TestSanitizeLabelKey(t *testing.T) {
 		{name: "already valid", key: "app_name", want: "app_name"},
 		{name: "slash becomes underscore", key: "env/type", want: "env_type"},
 		{name: "dots and dashes", key: "app.kubernetes.io/name", want: "app_kubernetes_io_name"},
-		{name: "leading digit", key: "1foo", want: "_foo"},
+		{name: "leading digit", key: "1foo", want: "_1foo"},
+		{name: "multiple leading digits", key: "123foo", want: "_123foo"},
+		{name: "single digit", key: "9", want: "_9"},
+		{name: "only digits", key: "123", want: "_123"},
+		{name: "case and internal digits unchanged", key: "envType9", want: "envType9"},
+		{name: "already prefixed", key: "_9invalid", want: "_9invalid"},
+		{name: "unicode before digit", key: "é9", want: "_9"},
+		{name: "unicode after digit", key: "9éX", want: "_9_X"},
+		{name: "non ASCII digit", key: "９foo", want: "_foo"},
 		{name: "empty", key: "", want: ""},
 		{name: "only underscores", key: "___", want: "___"},
 		{name: "spaces", key: "a b c", want: "a_b_c"},
@@ -82,6 +90,10 @@ func TestSanitizeLabelKey(t *testing.T) {
 
 			if got := SanitizeLabelKey(testCase.key); got != testCase.want {
 				t.Fatalf("SanitizeLabelKey(%q) = %q, want %q", testCase.key, got, testCase.want)
+			}
+
+			if got := SanitizeLabelKey(testCase.want); got != testCase.want {
+				t.Fatalf("SanitizeLabelKey is not idempotent: %q became %q", testCase.want, got)
 			}
 		})
 	}
