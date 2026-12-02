@@ -58,12 +58,16 @@ func SupportedMetricKindsString() string {
 
 // SanitizeLabelKey converts a string to a valid Prometheus label key.
 // It replaces non-alphanumeric characters (except underscore) with underscores.
-// If the first character is a digit, it's replaced with an underscore.
+// If the first character is a digit, an underscore is added before it.
 func SanitizeLabelKey(key string) string {
 	var result strings.Builder
 
-	for i, r := range key {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '_' || (r >= '0' && r <= '9' && i > 0) {
+	if key != "" && key[0] >= '0' && key[0] <= '9' {
+		result.WriteByte('_')
+	}
+
+	for _, r := range key {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || r == '_' || (r >= '0' && r <= '9') {
 			result.WriteRune(r)
 		} else {
 			result.WriteRune('_')

@@ -488,11 +488,11 @@ func Test_labelSet_addValue(t *testing.T) {
 			wantValues: []string{"500m"},
 		},
 		{
-			name:       "reserved and invalid map keys are dropped",
+			name:       "reserved map keys are dropped and leading digits are preserved",
 			label:      "_",
 			value:      mapValue(map[string]resolver.Value{"app": scalarValue("web"), "version": scalarValue("v2"), "name": scalarValue("x"), "1password": scalarValue("y")}),
-			wantKeys:   []string{"app"},
-			wantValues: []string{"web"},
+			wantKeys:   []string{"_1_password", "app"},
+			wantValues: []string{"y", "web"},
 		},
 		{
 			name:  "a reserved list label is dropped",
@@ -969,10 +969,10 @@ func TestFamilyType_buildMetricStringLabelNames(t *testing.T) {
 		want   string
 	}{
 		{
-			name:   "map keys that clash with the automatic labels or are invalid are dropped",
+			name:   "map keys that clash with the automatic labels are dropped, leading digits survive",
 			labels: []v1alpha1.Label{{Name: "_", Value: "o.metadata.labels"}},
 			value:  "1",
-			want:   `kube_customresource_f{app="web",` + auto + "} 1.000000\n",
+			want:   `kube_customresource_f{_1_password="x",app="web",` + auto + "} 1.000000\n",
 		},
 		{
 			name:   "nested maps sharing a key give one label",
