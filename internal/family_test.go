@@ -929,10 +929,11 @@ func TestFamilyType_buildMetricStringLabelNames(t *testing.T) {
 func TestFamilyType_countsCELErrors(t *testing.T) {
 	t.Parallel()
 
-	counter := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "cel_evaluations_total", Help: "CEL evaluations in this test."}, []string{"namespace", "name", "family", "result"})
+	evaluations := newEvaluationCounters(prometheus.NewRegistry(), "")
+	counter := evaluations.cel
 	family := &FamilyType{
 		Family:              v1alpha1.Family{Name: "f", Resolver: v1alpha1.ResolverTypeCEL},
-		celEvaluations:      counter,
+		evaluations:         evaluations,
 		managedRMMNamespace: "ns",
 		managedRMMName:      "rmm",
 	}
@@ -961,13 +962,6 @@ func TestFamilyType_countsCELErrors(t *testing.T) {
 	if got := testutil.ToFloat64(counter.WithLabelValues("ns", "rmm", "f", "success")); got != 0 {
 		t.Errorf("success count = %v, want 0", got)
 	}
-
-	// A caller cancellation is not counted at all, so a shutdown does not show up as errors.
-	family.countEvaluation(v1alpha1.ResolverTypeCEL, false, context.Canceled)
-
-	if got := testutil.ToFloat64(counter.WithLabelValues("ns", "rmm", "f", "error")); got != 4 {
-		t.Errorf("error count = %v after a cancellation, want it unchanged at 4", got)
-	}
 }
 
 // Store labels are inherited once in buildStore; handling an object must not append them to the family again.
@@ -993,35 +987,36 @@ func TestStoreType_generateMetricsKeepsFamilyLabels(t *testing.T) {
 	}
 }
 
+// Every resolver is counted in resolver_evaluations_total, CEL also in the deprecated cel_evaluations_total, and a
+// caller cancellation in neither.
 func TestFamilyType_countEvaluation(t *testing.T) {
 	t.Parallel()
 
-	labels := []string{"namespace", "name", "family", "result"}
-	cel := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "cel_total", Help: "test"}, labels)
-	all := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "resolver_total", Help: "test"}, append(labels[:3:3], "resolver", "result"))
-	family := &FamilyType{Family: v1alpha1.Family{Name: "bars"}, celEvaluations: cel, resolverEvaluations: all, managedRMMNamespace: "ns", managedRMMName: "rmm"}
+	registry := prometheus.NewRegistry()
+	family := &FamilyType{Family: v1alpha1.Family{Name: "bars"}, evaluations: newEvaluationCounters(registry, ""), managedRMMNamespace: "ns", managedRMMName: "rmm"}
 
 	family.countEvaluation(v1alpha1.ResolverTypeCEL, true, nil)
 	family.countEvaluation(v1alpha1.ResolverTypeCEL, false, context.DeadlineExceeded)
+	family.countEvaluation(v1alpha1.ResolverTypeCEL, false, context.Canceled)
 	family.countEvaluation(v1alpha1.ResolverTypeStarlark, false, errors.New("boom"))
-	// A caller cancellation is counted nowhere.
 	family.countEvaluation(v1alpha1.ResolverTypeStarlark, false, context.Canceled)
 	family.countEvaluation(v1alpha1.ResolverTypeUnstructured, true, nil)
 	// A missing optional field is not an error for unstructured, which had no counter before.
 	family.countEvaluation(v1alpha1.ResolverTypeUnstructured, false, nil)
 
-	checks := map[string]float64{
-		"cel success":          testutil.ToFloat64(all.WithLabelValues("ns", "rmm", "bars", "cel", "success")),
-		"cel timeout":          testutil.ToFloat64(all.WithLabelValues("ns", "rmm", "bars", "cel", "timeout")),
-		"starlark error":       testutil.ToFloat64(all.WithLabelValues("ns", "rmm", "bars", "starlark", "error")),
-		"unstructured success": testutil.ToFloat64(all.WithLabelValues("ns", "rmm", "bars", "unstructured", "success")),
-		"old cel success":      testutil.ToFloat64(cel.WithLabelValues("ns", "rmm", "bars", "success")),
-		"old cel timeout":      testutil.ToFloat64(cel.WithLabelValues("ns", "rmm", "bars", "timeout")),
-		"old cel error":        testutil.ToFloat64(cel.WithLabelValues("ns", "rmm", "bars", "error")),
-	}
-
-	want := map[string]float64{"cel success": 1, "cel timeout": 1, "starlark error": 1, "unstructured success": 2, "old cel success": 1, "old cel timeout": 1, "old cel error": 0}
-	if diff := cmp.Diff(want, checks); diff != "" {
-		t.Errorf("counters mismatch (-want +got):\n%s", diff)
+	want := `
+# HELP cel_evaluations_total Total number of CEL expression evaluations by result. Deprecated, use resolver_evaluations_total with resolver="cel", this alias goes away in the next release.
+# TYPE cel_evaluations_total counter
+cel_evaluations_total{family="bars",name="rmm",namespace="ns",result="success"} 1
+cel_evaluations_total{family="bars",name="rmm",namespace="ns",result="timeout"} 1
+# HELP resolver_evaluations_total Total number of expression evaluations by resolver and result.
+# TYPE resolver_evaluations_total counter
+resolver_evaluations_total{family="bars",name="rmm",namespace="ns",resolver="cel",result="success"} 1
+resolver_evaluations_total{family="bars",name="rmm",namespace="ns",resolver="cel",result="timeout"} 1
+resolver_evaluations_total{family="bars",name="rmm",namespace="ns",resolver="starlark",result="error"} 1
+resolver_evaluations_total{family="bars",name="rmm",namespace="ns",resolver="unstructured",result="success"} 2
+`
+	if err := testutil.GatherAndCompare(registry, strings.NewReader(want)); err != nil {
+		t.Error(err)
 	}
 }
