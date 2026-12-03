@@ -540,7 +540,8 @@ func Test_labelSet_addValue(t *testing.T) {
 	})
 }
 
-// Only one list expands per label name: a label's own list, else the first list with items in its maps, in key order.
+// Only one list expands per label name. A label's own list wins, else the first list with items in its maps, in key
+// order. A later list with items under the same key replaces the list taken so far.
 func Test_labelSet_mapLists(t *testing.T) {
 	t.Parallel()
 
@@ -595,6 +596,16 @@ func Test_labelSet_mapLists(t *testing.T) {
 			wantIgnored:  []string{"t"},
 		},
 		{
+			// The inner args list is inside the outer one, so it does not replace p the way a later map's args list would.
+			name:  "a list in a map wins over a list under the same key in a map inside it",
+			label: "meta",
+			value: mapValue(map[string]resolver.Value{
+				"args": listValue(scalarValue("p"), mapValue(map[string]resolver.Value{"args": listValue(scalarValue("x"), scalarValue("y"))})),
+			}),
+			wantExpanded: map[string][]string{"meta": {"p"}},
+			wantIgnored:  []string{"args"},
+		},
+		{
 			name:  "a list in a map with no items of its own keeps the list inside it",
 			label: "meta",
 			value: mapValue(map[string]resolver.Value{
@@ -614,14 +625,100 @@ func Test_labelSet_mapLists(t *testing.T) {
 			wantIgnored:  []string{"t", "b"},
 		},
 		{
-			name:  "only the first list across the maps of a list expands",
+			// The later map's keys win, so its list under the same key wins too. The old CEL flattening also gave y.
+			name:  "a later map's list under the same key wins across the maps of a list",
 			label: "_",
 			value: listValue(
 				mapValue(map[string]resolver.Value{"reasons": listValue(scalarValue("x"))}),
 				mapValue(map[string]resolver.Value{"reasons": listValue(scalarValue("y"))}),
 			),
+			wantExpanded: map[string][]string{"_": {"y"}},
+		},
+		{
+			// The old CEL flattening merged the lists item by item, so it kept the earlier map's z as a second item after y.
+			name:  "a shorter later list replaces the whole earlier list",
+			label: "_",
+			value: listValue(
+				mapValue(map[string]resolver.Value{"reasons": listValue(scalarValue("x"), scalarValue("z"))}),
+				mapValue(map[string]resolver.Value{"reasons": listValue(scalarValue("y"))}),
+			),
+			wantExpanded: map[string][]string{"_": {"y"}},
+		},
+		{
+			// The old CEL flattening merged the lists item by item and wrote b twice, two copies of one series.
+			name:  "a later list that repeats an earlier item gives it once",
+			label: "_",
+			value: listValue(
+				mapValue(map[string]resolver.Value{"reasons": listValue(scalarValue("a"), scalarValue("b"))}),
+				mapValue(map[string]resolver.Value{"reasons": listValue(scalarValue("b"))}),
+			),
+			wantExpanded: map[string][]string{"_": {"b"}},
+		},
+		{
+			// Keys are read in sorted order, so "nested" comes after "args" and its list wins, as a scalar key would.
+			name:  "a nested map's list under the same key wins over an earlier one",
+			label: "meta",
+			value: mapValue(map[string]resolver.Value{
+				"args":   listValue(scalarValue("a")),
+				"nested": mapValue(map[string]resolver.Value{"args": listValue(scalarValue("b"))}),
+			}),
+			wantExpanded: map[string][]string{"meta": {"b"}},
+		},
+		{
+			name:  "a later map's list under another key stays ignored",
+			label: "_",
+			value: listValue(
+				mapValue(map[string]resolver.Value{"reasons": listValue(scalarValue("x"))}),
+				mapValue(map[string]resolver.Value{"zones": listValue(scalarValue("y"))}),
+			),
 			wantExpanded: map[string][]string{"_": {"x"}},
-			wantIgnored:  []string{"reasons"},
+			wantIgnored:  []string{"zones"},
+		},
+		{
+			// A reserved label name, such as "name", is dropped, and a later map's list must not bring it back.
+			name:  "a later map's list does not bring back a dropped label name",
+			label: "name",
+			value: listValue(
+				mapValue(map[string]resolver.Value{"args": listValue(scalarValue("a"))}),
+				mapValue(map[string]resolver.Value{"args": listValue(scalarValue("b"))}),
+			),
+		},
+		{
+			// The flat label "_" from the middle map replaced the list, and a later map's list must not bring it back.
+			name:  "a later map's list does not bring back a key that a flat label replaced",
+			label: "_",
+			value: listValue(
+				mapValue(map[string]resolver.Value{"args": listValue(scalarValue("a"))}),
+				mapValue(map[string]resolver.Value{"_": scalarValue("flat")}),
+				mapValue(map[string]resolver.Value{"args": listValue(scalarValue("b"))}),
+			),
+			wantKeys:   []string{"_"},
+			wantValues: []string{"flat"},
+		},
+		{
+			name:  "a later map's empty list under the same key keeps the earlier list",
+			label: "_",
+			value: listValue(
+				mapValue(map[string]resolver.Value{"reasons": listValue(scalarValue("x"))}),
+				mapValue(map[string]resolver.Value{"reasons": listValue()}),
+			),
+			wantExpanded: map[string][]string{"_": {"x"}},
+		},
+		{
+			// The maps do not all have the same keys, so they mix. The first entry's secretName pairs with the second
+			// entry's hosts. This is the lossy case the proposal leaves open. Main gave the first entry's a and b.
+			name:  "a later map's list pairs with an earlier map's key that the later map lacks",
+			label: "t",
+			value: listValue(
+				mapValue(map[string]resolver.Value{
+					"hosts":      listValue(scalarValue("a"), scalarValue("b")),
+					"secretName": scalarValue("s1"),
+				}),
+				mapValue(map[string]resolver.Value{"hosts": listValue(scalarValue("c"))}),
+			),
+			wantKeys:     []string{"tsecret_name"},
+			wantValues:   []string{"s1"},
+			wantExpanded: map[string][]string{"t": {"c"}},
 		},
 		{
 			name:         "the label's own list wins over a list in one of its maps",
@@ -850,6 +947,10 @@ func TestFamilyType_buildMetricStringLabelNames(t *testing.T) {
 			},
 			"names":  []interface{}{"x", map[string]interface{}{"k": "v"}, "y"},
 			"values": []interface{}{int64(1), int64(2), int64(3)},
+			"containers": []interface{}{
+				map[string]interface{}{"name": "app", "args": []interface{}{"--a"}},
+				map[string]interface{}{"name": "sidecar", "args": []interface{}{"--b"}},
+			},
 		},
 		"status": map[string]interface{}{
 			"conditions": []interface{}{
@@ -905,6 +1006,13 @@ func TestFamilyType_buildMetricStringLabelNames(t *testing.T) {
 			labels: []v1alpha1.Label{{Name: "n", Value: "o.spec.names"}},
 			value:  "o.spec.values",
 			want:   `kube_customresource_f{nk="v",n="x",` + auto + "} 1.000000\n",
+		},
+		{
+			// The old CEL flattening gave the same output, because the last container's args replaced the first one's.
+			name:   "a list of maps label pairs the last map's keys with its own list",
+			labels: []v1alpha1.Label{{Name: "c", Value: "o.spec.containers"}},
+			value:  "1",
+			want:   `kube_customresource_f{cname="sidecar",c="--b",` + auto + "} 1.000000\n",
 		},
 	}
 
