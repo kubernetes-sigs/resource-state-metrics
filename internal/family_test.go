@@ -375,6 +375,7 @@ func Test_labelSet_addValue(t *testing.T) {
 		wantKeys     []string
 		wantValues   []string
 		wantExpanded map[string][]string
+		wantIgnored  []string
 	}{
 		{
 			name:       "scalar is one label",
@@ -489,6 +490,55 @@ func Test_labelSet_addValue(t *testing.T) {
 			wantValues:   []string{"v", "x"},
 			wantExpanded: map[string][]string{"_": {"1", "2"}},
 		},
+		{
+			// The old CEL flattening let a#0 and b#0 collide, so the output depended on map order.
+			name:  "only the first list of a map expands, in key order",
+			label: "_",
+			value: mapValue(map[string]resolver.Value{
+				"b": listValue(scalarValue("3")),
+				"a": listValue(scalarValue("1"), scalarValue("2")),
+			}),
+			wantExpanded: map[string][]string{"_": {"1", "2"}},
+			wantIgnored:  []string{"b"},
+		},
+		{
+			name:  "an empty list does not count as the first list of a map",
+			label: "_",
+			value: mapValue(map[string]resolver.Value{
+				"a": listValue(),
+				"b": listValue(scalarValue("3")),
+			}),
+			wantExpanded: map[string][]string{"_": {"3"}},
+		},
+		{
+			name:  "a map of empty lists keeps the key with no values",
+			label: "_",
+			value: mapValue(map[string]resolver.Value{
+				"a": listValue(),
+				"b": listValue(),
+			}),
+			wantExpanded: map[string][]string{"_": nil},
+		},
+		{
+			name:  "only the first list across the maps of a list expands",
+			label: "_",
+			value: listValue(
+				mapValue(map[string]resolver.Value{"reasons": listValue(scalarValue("x"))}),
+				mapValue(map[string]resolver.Value{"reasons": listValue(scalarValue("y"))}),
+			),
+			wantExpanded: map[string][]string{"_": {"x"}},
+			wantIgnored:  []string{"reasons"},
+		},
+		{
+			name:  "a named map's first list expands under the label name",
+			label: "meta",
+			value: mapValue(map[string]resolver.Value{
+				"tags":  listValue(scalarValue("a")),
+				"zones": listValue(scalarValue("z")),
+			}),
+			wantExpanded: map[string][]string{"meta": {"a"}},
+			wantIgnored:  []string{"zones"},
+		},
 	}
 
 	for _, test := range tests {
@@ -509,6 +559,10 @@ func Test_labelSet_addValue(t *testing.T) {
 
 			if diff := cmp.Diff(test.wantExpanded, set.expanded, cmpopts.EquateEmpty()); diff != "" {
 				t.Errorf("expanded mismatch (-want +got):\n%s", diff)
+			}
+
+			if diff := cmp.Diff(test.wantIgnored, set.ignoredMapLists, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("ignored map lists mismatch (-want +got):\n%s", diff)
 			}
 		})
 	}

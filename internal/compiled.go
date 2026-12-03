@@ -176,6 +176,10 @@ type labelSet struct {
 	expanded map[string][]string
 	// dropped lists the label keys left out because they are reserved or not valid label names.
 	dropped []string
+	// mapListTaken is set once a list inside the current label's map value has been expanded.
+	mapListTaken bool
+	// ignoredMapLists lists the map keys of further lists in a label's map value, which are not expanded.
+	ignoredMapLists []string
 }
 
 // add sets one flat label. A key added again keeps its last value, as the old flat map did, so a sample never
@@ -222,9 +226,10 @@ func (ls *labelSet) allowed(key string) bool {
 // addValue flattens one label's value. A scalar is one label. A list expands into one sample per item under the label
 // name, and an empty list or map into zero samples. A map adds one label per entry, keyed by the entry alone when the
 // label name starts with "_" and by the label name plus the entry otherwise, nested maps are flattened the same way
-// and a nested list expands under the label name.
+// and the first nested list with items expands under the label name.
 func (ls *labelSet) addValue(name string, value resolver.Value) {
 	key := sanitizeKey(name)
+	ls.mapListTaken = false
 
 	switch value.Kind {
 	case resolver.KindScalar:
@@ -286,7 +291,8 @@ func (ls *labelSet) flattenList(name string, list []resolver.Value) ([]string, b
 	return items, stopped
 }
 
-// addMap adds the scalar entries of a map as labels in key order and expands nested lists under the label name.
+// addMap adds the scalar entries of a map as labels in key order and expands its first nested list with items
+// under the label name (see expandMapList).
 func (ls *labelSet) addMap(name string, expand bool, entries map[string]resolver.Value) {
 	key := sanitizeKey(name)
 
@@ -302,12 +308,33 @@ func (ls *labelSet) addMap(name string, expand bool, entries map[string]resolver
 			}
 		case resolver.KindList:
 			items, _ := ls.flattenList(name, item.List)
-			ls.expand(key, items)
+			ls.expandMapList(key, k, items)
 		case resolver.KindMap:
 			ls.addMap(name, expand, item.Map)
 		case resolver.KindInvalid:
 		}
 	}
+}
+
+// expandMapList expands a list found inside a label's map value under the label name. Only the first list with items,
+// in key order, is expanded: the items of several lists under one label name could not be told apart, and their
+// positions would pair with the wrong metric values. The old CEL flattening let them collide by index, so the output
+// depended on map order. Further lists are recorded in ignoredMapLists. An empty list adds no items, as before.
+func (ls *labelSet) expandMapList(key, mapKey string, items []string) {
+	if len(items) == 0 {
+		ls.expand(key, nil)
+
+		return
+	}
+
+	if ls.mapListTaken {
+		ls.ignoredMapLists = append(ls.ignoredMapLists, mapKey)
+
+		return
+	}
+
+	ls.mapListTaken = true
+	ls.expand(key, items)
 }
 
 // scalarItems returns the scalar items of a value list in order, flattening nested lists.
@@ -365,6 +392,10 @@ func (f *FamilyType) evalLabels(ctx context.Context, metric compiledMetric, obj 
 
 	if len(set.dropped) > 0 {
 		logger.V(1).Info("ignoring labels that are reserved or not valid label names", "labels", set.dropped)
+	}
+
+	if len(set.ignoredMapLists) > 0 {
+		logger.V(1).Info("ignoring lists after the first in a label's map value", "keys", set.ignoredMapLists)
 	}
 
 	sortLabels(set.keys, set.values)
