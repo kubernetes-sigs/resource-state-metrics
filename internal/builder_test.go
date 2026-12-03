@@ -71,7 +71,7 @@ func TestBuildStore_labelPrecedence(t *testing.T) {
 
 			client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "PodList"})
 			store := buildStore(ctx, client, gvkr{GroupVersionKind: schema.GroupVersionKind{Version: "v1", Kind: "Pod"}, GroupVersionResource: gvr},
-				[]*FamilyType{family}, "", "", v1alpha1.ResolverTypeCEL, test.storeLabels, 0, 0, nil, "ns", "rmm", 0, 0)
+				[]*FamilyType{family}, "", "", v1alpha1.ResolverTypeCEL, test.storeLabels, 0, 0, nil, nil, "ns", "rmm", 0, 0)
 
 			obj := &unstructured.Unstructured{Object: map[string]any{
 				"metadata": map[string]any{"name": "p", "namespace": "n"},
