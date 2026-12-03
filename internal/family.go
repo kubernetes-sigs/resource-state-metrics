@@ -285,9 +285,11 @@ func (f *FamilyType) buildMetricStringFromStarlark(unstr *unstructured.Unstructu
 	return familyRawBuilder.String(), sampleCount
 }
 
-// inheritMetricAttributes applies family-level labels to the metric.
+// inheritMetricLabels returns the labels of a metric in evaluation order: the store's and the family's (f.Labels,
+// in that order), then the metric's own. A later label with the same name overwrites an earlier one, so the most
+// specific level wins. A new slice keeps the metric's Labels untouched.
 func inheritMetricLabels(f *FamilyType, metric *v1alpha1.Metric) []v1alpha1.Label {
-	return append(metric.Labels, f.Labels...)
+	return slices.Concat(f.Labels, metric.Labels)
 }
 
 // sortLabels sorts keys alphabetically and applies the same permutation to all

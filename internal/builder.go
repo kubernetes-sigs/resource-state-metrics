@@ -19,6 +19,7 @@ package internal
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -93,7 +94,9 @@ func buildStore(
 			family.Resolver = resolver
 		}
 
-		family.Labels = append(family.Labels, labels...)
+		// Store labels go first: labels are evaluated in order and a later label with the same name wins,
+		// so the family's own labels override the store's. A new slice keeps the parsed spec untouched.
+		family.Labels = slices.Concat(labels, family.Labels)
 		family.compile()
 	}
 
