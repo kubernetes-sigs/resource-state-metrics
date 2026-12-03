@@ -105,6 +105,7 @@ type FamilyType struct {
 	celCostLimit        uint64
 	celTimeout          time.Duration
 	evaluations         *evaluationCounters
+	evaluationCache     evaluationCache
 	managedRMMNamespace string
 	managedRMMName      string
 	createdAt           time.Time

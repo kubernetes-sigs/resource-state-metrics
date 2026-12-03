@@ -526,26 +526,24 @@ func (m compiledMetric) declared(kind resolver.Kind) bool {
 	return false
 }
 
-// countEvaluation counts an evaluation in resolver_evaluations_total, and in the deprecated CEL counter for CEL.
-// For CEL, a missing field counts as an error, as the old Resolve counted cel-go's "no such key" error, so the
-// CEL alerts keep their meaning. Other resolvers had no counter before, and a missing optional field is not a
-// failure for them. An expression that did not compile counts as an error on every evaluation through its
-// brokenExpression.
+// countEvaluation counts an evaluation in resolver_evaluations_total, and a failed one in
+// resolver_evaluation_failures_total as an error or a timeout. A missing field is not a failure. An expression that
+// did not compile counts as an error on every evaluation through its brokenExpression.
 func (f *FamilyType) countEvaluation(kind v1alpha1.ResolverType, found bool, err error) {
 	// A cancellation from the caller, such as the controller shutting down, is neither a failure nor a timeout,
-	// and the proposal keeps it out of both counters so a shutdown does not show up as a burst of errors.
+	// and the proposal keeps it out of every counter so a shutdown does not show up as a burst of errors.
 	if errors.Is(err, context.Canceled) {
 		return
 	}
 
-	result := "success"
+	var reason string
 
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
-		result = "timeout"
-	case err != nil, !found && kind == v1alpha1.ResolverTypeCEL:
-		result = "error"
+		reason = reasonTimeout
+	case err != nil:
+		reason = reasonError
 	}
 
-	f.evaluations.inc(f.managedRMMNamespace, f.managedRMMName, f.Name, kind, result)
+	f.evaluations.inc(&f.evaluationCache, f.managedRMMNamespace, f.managedRMMName, f.Name, kind, found, reason)
 }
