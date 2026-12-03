@@ -1020,3 +1020,23 @@ resolver_evaluations_total{family="bars",name="rmm",namespace="ns",resolver="uns
 		t.Error(err)
 	}
 }
+
+// A deleted monitor's evaluation series go away, and other monitors' stay.
+func TestEvaluationCounters_forget(t *testing.T) {
+	t.Parallel()
+
+	registry := prometheus.NewRegistry()
+	evaluations := newEvaluationCounters(registry, "")
+	evaluations.inc("ns", "gone", "f", v1alpha1.ResolverTypeCEL, "success")
+	evaluations.inc("ns", "kept", "f", v1alpha1.ResolverTypeCEL, "success")
+	evaluations.forget("ns", "gone")
+
+	if got := testutil.CollectAndCount(registry); got != 2 {
+		t.Errorf("series after forget = %d, want 2, one in each counter", got)
+	}
+
+	// A nil value, as in tests and benchmarks, counts and forgets nothing.
+	var none *evaluationCounters
+	none.inc("ns", "rmm", "f", v1alpha1.ResolverTypeCEL, "success")
+	none.forget("ns", "rmm")
+}
