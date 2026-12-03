@@ -365,18 +365,53 @@ func mapValue(entries map[string]resolver.Value) resolver.Value {
 	return resolver.Value{Kind: resolver.KindMap, Map: entries}
 }
 
+// labelSetCase is one labelSet.addValue case: a label and its value, and the flat, expanded and ignored labels that
+// value adds.
+type labelSetCase struct {
+	name         string
+	label        string
+	value        resolver.Value
+	wantKeys     []string
+	wantValues   []string
+	wantExpanded map[string][]string
+	wantIgnored  []string
+}
+
+// runLabelSetCases adds each case's value to an empty labelSet and compares what it added.
+func runLabelSetCases(t *testing.T, tests []labelSetCase) {
+	t.Helper()
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			set := labelSet{expanded: map[string][]string{}}
+			set.addValue(test.label, test.value)
+			sortLabels(set.keys, set.values)
+
+			if diff := cmp.Diff(test.wantKeys, set.keys, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("keys mismatch (-want +got):\n%s", diff)
+			}
+
+			if diff := cmp.Diff(test.wantValues, set.values, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("values mismatch (-want +got):\n%s", diff)
+			}
+
+			if diff := cmp.Diff(test.wantExpanded, set.expanded, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("expanded mismatch (-want +got):\n%s", diff)
+			}
+
+			if diff := cmp.Diff(test.wantIgnored, set.ignoredMapLists, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("ignored map lists mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 func Test_labelSet_addValue(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name         string
-		label        string
-		value        resolver.Value
-		wantKeys     []string
-		wantValues   []string
-		wantExpanded map[string][]string
-		wantIgnored  []string
-	}{
+	runLabelSetCases(t, []labelSetCase{
 		{
 			name:       "scalar is one label",
 			label:      "app",
@@ -490,6 +525,14 @@ func Test_labelSet_addValue(t *testing.T) {
 			wantValues:   []string{"v", "x"},
 			wantExpanded: map[string][]string{"_": {"1", "2"}},
 		},
+	})
+}
+
+// Only one list expands per label name: a label's own list, else the first list with items in its maps, in key order.
+func Test_labelSet_mapLists(t *testing.T) {
+	t.Parallel()
+
+	runLabelSetCases(t, []labelSetCase{
 		{
 			// The old CEL flattening let a#0 and b#0 collide, so the output depended on map order.
 			name:  "only the first list of a map expands, in key order",
@@ -597,33 +640,7 @@ func Test_labelSet_addValue(t *testing.T) {
 			wantExpanded: map[string][]string{"meta": {"a"}},
 			wantIgnored:  []string{"zones"},
 		},
-	}
-
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-
-			set := labelSet{expanded: map[string][]string{}}
-			set.addValue(test.label, test.value)
-			sortLabels(set.keys, set.values)
-
-			if diff := cmp.Diff(test.wantKeys, set.keys, cmpopts.EquateEmpty()); diff != "" {
-				t.Errorf("keys mismatch (-want +got):\n%s", diff)
-			}
-
-			if diff := cmp.Diff(test.wantValues, set.values, cmpopts.EquateEmpty()); diff != "" {
-				t.Errorf("values mismatch (-want +got):\n%s", diff)
-			}
-
-			if diff := cmp.Diff(test.wantExpanded, set.expanded, cmpopts.EquateEmpty()); diff != "" {
-				t.Errorf("expanded mismatch (-want +got):\n%s", diff)
-			}
-
-			if diff := cmp.Diff(test.wantIgnored, set.ignoredMapLists, cmpopts.EquateEmpty()); diff != "" {
-				t.Errorf("ignored map lists mismatch (-want +got):\n%s", diff)
-			}
-		})
-	}
+	})
 }
 
 func TestFamilyType_evalValue(t *testing.T) {
