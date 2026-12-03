@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,8 +35,9 @@ var sharedObject = map[string]any{
 		"labels": map[string]any{"foo": "1", "bar": "2"},
 	},
 	"spec": map[string]any{
-		"name":     "bar",
-		"replicas": 3,
+		"name": "bar",
+		// int64, as Kubernetes decodes whole numbers into unstructured objects.
+		"replicas": int64(3),
 		"ratio":    1.5,
 		"ready":    true,
 		"owner":    nil,
@@ -46,8 +48,9 @@ var sharedObject = map[string]any{
 }
 
 // sharedCase is one row of the shared resolver table. Each resolver gets its own expression for the row, an empty one
-// means the row does not apply to that resolver, and a row that needs lists or maps is skipped for a resolver whose
-// traits do not declare them.
+// means the row does not apply to that resolver. For CEL and unstructured, a row that needs lists or maps is skipped,
+// and reported as skipped, for a resolver whose traits do not declare them. Starlark has no such traits: there needs
+// only picks the shape of the script, a KindMap row becomes the sample's labels (see runStarlark).
 type sharedCase struct {
 	name         string
 	cel          string
@@ -59,8 +62,9 @@ type sharedCase struct {
 	wantErr      error
 	// starlarkWant overrides want for Starlark, whose str() spells booleans and None its own way.
 	starlarkWant string
-	// starlarkErr marks a row where Starlark fails while the expression resolvers do not.
-	starlarkErr bool
+	// starlarkErr marks a row where Starlark fails while the expression resolvers do not. It is a part of the
+	// expected Eval error, so a row cannot pass on an unrelated failure.
+	starlarkErr string
 }
 
 var sharedCases = []sharedCase{
@@ -86,7 +90,7 @@ var sharedCases = []sharedCase{
 	},
 	{
 		name: "missing field", cel: "o.spec.missing", unstructured: "spec.missing", starlark: `obj["spec"]["missing"]`,
-		starlarkErr: true,
+		starlarkErr: `key "missing" not in dict`,
 	},
 	{
 		name: "list", cel: "o.spec.tags", needs: KindList,
@@ -105,8 +109,10 @@ var sharedCases = []sharedCase{
 		want: scalarOf("0.5"), wantFound: true,
 	},
 	{
+		// The resolvers differ here today: CEL's quantity() returns 0 for an empty string, while Starlark's
+		// quantity_to_float has no such guard and fails the script. The row pins the difference until they agree.
 		name: "empty quantity", cel: "quantity('')", starlark: `quantity_to_float("")`,
-		want: scalarOf("0"), wantFound: true, starlarkErr: true,
+		want: scalarOf("0"), wantFound: true, starlarkErr: `invalid quantity ""`,
 	},
 }
 
@@ -121,12 +127,16 @@ func TestSharedCases_CEL(t *testing.T) {
 	traits := cr.Traits()
 
 	for _, row := range sharedCases {
-		if row.cel == "" || !declares(traits, row.needs) {
+		if row.cel == "" {
 			continue
 		}
 
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+
+			if !declares(traits, row.needs) {
+				t.Skipf("CEL traits do not declare the kind %v this row needs", row.needs)
+			}
 
 			expr, err := cr.Compile(row.cel)
 			if err != nil {
@@ -145,12 +155,16 @@ func TestSharedCases_Unstructured(t *testing.T) {
 	traits := ur.Traits()
 
 	for _, row := range sharedCases {
-		if row.unstructured == "" || !declares(traits, row.needs) {
+		if row.unstructured == "" {
 			continue
 		}
 
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+
+			if !declares(traits, row.needs) {
+				t.Skipf("unstructured traits do not declare the kind %v this row needs", row.needs)
+			}
 
 			expr, err := ur.Compile(row.unstructured)
 			if err != nil {
@@ -176,9 +190,9 @@ func TestSharedCases_Starlark(t *testing.T) {
 			t.Parallel()
 
 			got, err := runStarlark(t, sr, row)
-			if row.starlarkErr {
-				if err == nil {
-					t.Fatalf("expected an error for %q, got %v", row.starlark, got)
+			if row.starlarkErr != "" {
+				if err == nil || !strings.Contains(err.Error(), row.starlarkErr) {
+					t.Fatalf("Eval of %q = %v, %v, want an error containing %q", row.starlark, got, err, row.starlarkErr)
 				}
 
 				return
@@ -215,7 +229,8 @@ func checkExpression(t *testing.T, expr Expression, row sharedCase) {
 }
 
 // runStarlark puts the row's expression into a script. A map row becomes the sample's labels, anything else becomes
-// the text of the single label "v".
+// the text of the single label "v". A script that does not compile or does not give one sample fails the test, so the
+// returned error is always the row's own Eval error.
 func runStarlark(t *testing.T, sr *StarlarkResolver, row sharedCase) (map[string]string, error) {
 	t.Helper()
 
@@ -232,7 +247,7 @@ families = [
 
 	compiled, err := sr.Compile(script)
 	if err != nil {
-		return nil, err
+		t.Fatalf("Compile of the script for %q unexpected error: %v", row.starlark, err)
 	}
 
 	families, err := compiled.Eval(t.Context(), sharedObject)
@@ -241,7 +256,7 @@ families = [
 	}
 
 	if len(families) != 1 || len(families[0].Samples) != 1 {
-		return nil, fmt.Errorf("expected one family with one sample, got %v", families)
+		t.Fatalf("Eval of %q gave %v, want one family with one sample", row.starlark, families)
 	}
 
 	return families[0].Samples[0].Labels, nil
@@ -263,6 +278,22 @@ func starlarkWant(row sharedCase) map[string]string {
 	}
 
 	return map[string]string{"v": row.want.Scalar}
+}
+
+// The rows a resolver runs depend on its traits, so a change to them must show up here rather than silently
+// dropping rows from the table.
+func TestSharedCases_traits(t *testing.T) {
+	t.Parallel()
+
+	cel := NewCELResolver(klog.NewKlogr(), 10e5, time.Second, nil, "ns", "rmm", "family").Traits()
+	if !cel.Lists || !cel.Maps {
+		t.Errorf("CEL traits Lists=%v Maps=%v, want both true", cel.Lists, cel.Maps)
+	}
+
+	unstructured := NewUnstructuredResolver(klog.NewKlogr()).Traits()
+	if unstructured.Lists || unstructured.Maps {
+		t.Errorf("unstructured traits Lists=%v Maps=%v, want both false", unstructured.Lists, unstructured.Maps)
+	}
 }
 
 // declares reports whether the traits allow the kind a row needs.
@@ -308,7 +339,18 @@ func TestSharedLimits(t *testing.T) {
 	t.Run("cel cost limit", func(t *testing.T) {
 		t.Parallel()
 
-		cr := NewCELResolver(klog.NewKlogr(), 1, time.Second, nil, "ns", "rmm", "family")
+		// A plain select costs 3 and the nested comprehension 126, so only the comprehension's loop iterations can
+		// exceed this limit.
+		cr := NewCELResolver(klog.NewKlogr(), 10, time.Second, nil, "ns", "rmm", "family")
+
+		simple, err := cr.Compile("o.spec.tags")
+		if err != nil {
+			t.Fatalf("Compile unexpected error: %v", err)
+		}
+
+		if _, _, err := simple.Eval(t.Context(), sharedObject); err != nil {
+			t.Fatalf("Eval of a plain select under the limit unexpected error: %v", err)
+		}
 
 		expr, err := cr.Compile("o.spec.tags.map(a, o.spec.tags.map(b, a + b))")
 		if err != nil {
