@@ -530,6 +530,25 @@ func Test_labelSet_addValue(t *testing.T) {
 			wantIgnored:  []string{"reasons"},
 		},
 		{
+			name:         "the label's own list wins over a list in one of its maps",
+			label:        "mix",
+			value:        listValue(scalarValue("p"), mapValue(map[string]resolver.Value{"t": listValue(scalarValue("x"), scalarValue("y"))})),
+			wantExpanded: map[string][]string{"mix": {"p"}},
+			wantIgnored:  []string{"t"},
+		},
+		{
+			name:         "a list of maps without items of its own keeps the first map list",
+			label:        "mix",
+			value:        listValue(mapValue(map[string]resolver.Value{"t": listValue(scalarValue("x"), scalarValue("y"))})),
+			wantExpanded: map[string][]string{"mix": {"x", "y"}},
+		},
+		{
+			name:         "a map entry and a nested list with the same name keep only the later one",
+			label:        "_",
+			value:        mapValue(map[string]resolver.Value{"_": scalarValue("flat"), "z": listValue(scalarValue("a"))}),
+			wantExpanded: map[string][]string{"_": {"a"}},
+		},
+		{
 			name:  "a named map's first list expands under the label name",
 			label: "meta",
 			value: mapValue(map[string]resolver.Value{
@@ -672,16 +691,72 @@ func TestFamilyType_evalValueSkipsFailedCELExpression(t *testing.T) {
 	}
 }
 
-// An empty map label must not drop the items another label with the same name already expanded.
-func Test_labelSet_emptyMapKeepsExpandedItems(t *testing.T) {
+// A later label with the same name replaces an earlier one, whatever kind either is, so a sample never repeats a
+// label name and the most specific level wins. Labels are added from the least to the most specific level.
+func Test_labelSet_laterLabelReplacesEarlier(t *testing.T) {
 	t.Parallel()
 
-	set := labelSet{expanded: map[string][]string{}}
-	set.addValue("tag", listValue(scalarValue("a"), scalarValue("b")))
-	set.addValue("tag", mapValue(map[string]resolver.Value{}))
+	tests := []struct {
+		name         string
+		first, later resolver.Value
+		wantKeys     []string
+		wantValues   []string
+		wantExpanded map[string][]string
+	}{
+		{
+			name:       "scalar over scalar",
+			first:      scalarValue("store"),
+			later:      scalarValue("metric"),
+			wantKeys:   []string{"tag"},
+			wantValues: []string{"metric"},
+		},
+		{
+			name:         "list over scalar",
+			first:        scalarValue("store"),
+			later:        listValue(scalarValue("a"), scalarValue("b")),
+			wantExpanded: map[string][]string{"tag": {"a", "b"}},
+		},
+		{
+			name:       "scalar over list",
+			first:      listValue(scalarValue("a"), scalarValue("b")),
+			later:      scalarValue("metric"),
+			wantKeys:   []string{"tag"},
+			wantValues: []string{"metric"},
+		},
+		{
+			name:         "list over list, not joined",
+			first:        listValue(scalarValue("a"), scalarValue("b")),
+			later:        listValue(scalarValue("c"), scalarValue("d")),
+			wantExpanded: map[string][]string{"tag": {"c", "d"}},
+		},
+		{
+			name:         "an empty map gives zero samples over a list",
+			first:        listValue(scalarValue("a"), scalarValue("b")),
+			later:        mapValue(map[string]resolver.Value{}),
+			wantExpanded: map[string][]string{"tag": nil},
+		},
+	}
 
-	if diff := cmp.Diff(map[string][]string{"tag": {"a", "b"}}, set.expanded); diff != "" {
-		t.Errorf("expanded mismatch (-want +got):\n%s", diff)
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			set := labelSet{expanded: map[string][]string{}}
+			set.addValue("tag", test.first)
+			set.addValue("tag", test.later)
+
+			if diff := cmp.Diff(test.wantKeys, set.keys, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("keys mismatch (-want +got):\n%s", diff)
+			}
+
+			if diff := cmp.Diff(test.wantValues, set.values, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("values mismatch (-want +got):\n%s", diff)
+			}
+
+			if diff := cmp.Diff(test.wantExpanded, set.expanded, cmpopts.EquateEmpty()); diff != "" {
+				t.Errorf("expanded mismatch (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
 

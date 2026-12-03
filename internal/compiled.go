@@ -176,19 +176,27 @@ type labelSet struct {
 	expanded map[string][]string
 	// dropped lists the label keys left out because they are reserved or not valid label names.
 	dropped []string
-	// mapListTaken is set once a list inside the current label's map value has been expanded.
+	// mapListTaken is set once a list inside the current label's map value has been expanded, from mapListKey.
 	mapListTaken bool
+	mapListKey   string
 	// ignoredMapLists lists the map keys of further lists in a label's map value, which are not expanded.
 	ignoredMapLists []string
+	// label counts the labels added so far, and owner records which of them last wrote each key, flat or expanded.
+	label int
+	owner map[string]int
 }
 
-// add sets one flat label. A key added again keeps its last value, as the old flat map did, so a sample never
-// repeats a label name. A reserved or invalid key is dropped, since Prometheus would reject the whole scrape.
+// add sets one flat label. A key added again keeps its last value, as the old flat map did, and replaces an expanded
+// label of the same name, so a sample never repeats a label name. A reserved or invalid key is dropped, since
+// Prometheus would reject the whole scrape.
 func (ls *labelSet) add(name, value string) {
 	key := sanitizeKey(name)
 	if !ls.allowed(key) {
 		return
 	}
+
+	ls.claim(key)
+	delete(ls.expanded, key)
 
 	if i := slices.Index(ls.keys, key); i >= 0 {
 		ls.values[i] = value
@@ -200,13 +208,39 @@ func (ls *labelSet) add(name, value string) {
 	ls.values = append(ls.values, value)
 }
 
-// expand appends items to an expanded label, keeping the key with no items for an empty list.
+// expand appends items to an expanded label, keeping the key with no items for an empty list. It replaces a flat
+// label of the same name. Items gathered from one label's value accumulate, a later label starts the key afresh.
 func (ls *labelSet) expand(key string, items []string) {
 	if !ls.allowed(key) {
 		return
 	}
 
+	ls.claim(key)
+	ls.removeFlat(key)
 	ls.expanded[key] = append(ls.expanded[key], items...)
+}
+
+// claim hands key to the label being added. When an earlier label wrote key, flat or expanded, its value is dropped:
+// labels are added from the least to the most specific level, so the later label wins, whatever kind either is.
+func (ls *labelSet) claim(key string) {
+	if ls.owner == nil {
+		ls.owner = make(map[string]int)
+	}
+
+	if owner, ok := ls.owner[key]; ok && owner != ls.label {
+		ls.removeFlat(key)
+		delete(ls.expanded, key)
+	}
+
+	ls.owner[key] = ls.label
+}
+
+// removeFlat removes the flat label key, if there is one.
+func (ls *labelSet) removeFlat(key string) {
+	if i := slices.Index(ls.keys, key); i >= 0 {
+		ls.keys = slices.Delete(ls.keys, i, i+1)
+		ls.values = slices.Delete(ls.values, i, i+1)
+	}
 }
 
 // allowed reports whether key can be written as a label name, recording it as dropped when it cannot.
@@ -227,9 +261,13 @@ func (ls *labelSet) allowed(key string) bool {
 // name, and an empty list or map into zero samples. A map adds one label per entry, keyed by the entry alone when the
 // label name starts with "_" and by the label name plus the entry otherwise, nested maps are flattened the same way
 // and the first nested list with items expands under the label name.
+//
+// Each call is one label. A label replaces what earlier labels put under the same key (see claim).
 func (ls *labelSet) addValue(name string, value resolver.Value) {
 	key := sanitizeKey(name)
+	ls.label++
 	ls.mapListTaken = false
+	ls.mapListKey = ""
 
 	switch value.Kind {
 	case resolver.KindScalar:
@@ -237,10 +275,16 @@ func (ls *labelSet) addValue(name string, value resolver.Value) {
 	case resolver.KindList:
 		// Flatten first: flattenList can itself expand under this key, through a map that holds a list.
 		items, _ := ls.flattenList(name, value.List)
+		if len(items) > 0 && ls.mapListTaken {
+			// The label's own list wins over a list found in one of its maps: one list per label name.
+			delete(ls.expanded, key)
+			ls.ignoredMapLists = append(ls.ignoredMapLists, ls.mapListKey)
+		}
+
 		ls.expand(key, items)
 	case resolver.KindMap:
 		if len(value.Map) == 0 {
-			// Zero samples, without dropping items another label already expanded under this key.
+			// Zero samples, replacing what an earlier label put under this key.
 			ls.expand(key, nil)
 
 			return
@@ -334,6 +378,7 @@ func (ls *labelSet) expandMapList(key, mapKey string, items []string) {
 	}
 
 	ls.mapListTaken = true
+	ls.mapListKey = mapKey
 	ls.expand(key, items)
 }
 

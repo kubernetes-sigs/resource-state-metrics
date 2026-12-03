@@ -30,20 +30,26 @@ import (
 func TestBuildStore_labelPrecedence(t *testing.T) {
 	t.Parallel()
 
-	storeLabel := []v1alpha1.Label{{Name: "team", Value: "'store'"}}
+	storeScalar := []v1alpha1.Label{{Name: "team", Value: "'store'"}}
+	storeList := []v1alpha1.Label{{Name: "team", Value: "o.spec.zones"}}
 	familyLabel := []v1alpha1.Label{{Name: "team", Value: "'family'"}}
-	metricLabel := []v1alpha1.Label{{Name: "team", Value: "'metric'"}}
+	metricScalar := []v1alpha1.Label{{Name: "team", Value: "'metric'"}}
+	metricList := []v1alpha1.Label{{Name: "team", Value: "o.spec.other"}}
 
 	tests := []struct {
 		name         string
+		storeLabels  []v1alpha1.Label
 		familyLabels []v1alpha1.Label
 		metricLabels []v1alpha1.Label
-		want         string
+		want         []string
 	}{
-		{name: "store only", want: `team="store"`},
-		{name: "family over store", familyLabels: familyLabel, want: `team="family"`},
-		{name: "metric over store", metricLabels: metricLabel, want: `team="metric"`},
-		{name: "metric over family and store", familyLabels: familyLabel, metricLabels: metricLabel, want: `team="metric"`},
+		{name: "store only", storeLabels: storeScalar, want: []string{`team="store"`}},
+		{name: "family over store", storeLabels: storeScalar, familyLabels: familyLabel, want: []string{`team="family"`}},
+		{name: "metric over store", storeLabels: storeScalar, metricLabels: metricScalar, want: []string{`team="metric"`}},
+		{name: "metric over family and store", storeLabels: storeScalar, familyLabels: familyLabel, metricLabels: metricScalar, want: []string{`team="metric"`}},
+		{name: "metric list over store scalar", storeLabels: storeScalar, metricLabels: metricList, want: []string{`team="c"`, `team="d"`}},
+		{name: "metric scalar over store list", storeLabels: storeList, metricLabels: metricScalar, want: []string{`team="metric"`}},
+		{name: "metric list over store list", storeLabels: storeList, metricLabels: metricList, want: []string{`team="c"`, `team="d"`}},
 	}
 
 	gvr := schema.GroupVersionResource{Version: "v1", Resource: "pods"}
@@ -65,12 +71,19 @@ func TestBuildStore_labelPrecedence(t *testing.T) {
 
 			client := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{gvr: "PodList"})
 			store := buildStore(ctx, client, gvkr{GroupVersionKind: schema.GroupVersionKind{Version: "v1", Kind: "Pod"}, GroupVersionResource: gvr},
-				[]*FamilyType{family}, "", "", v1alpha1.ResolverTypeCEL, storeLabel, 0, 0, nil, "ns", "rmm", 0, 0)
+				[]*FamilyType{family}, "", "", v1alpha1.ResolverTypeCEL, test.storeLabels, 0, 0, nil, "ns", "rmm", 0, 0)
 
-			obj := &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"name": "p", "namespace": "n"}}}
+			obj := &unstructured.Unstructured{Object: map[string]any{
+				"metadata": map[string]any{"name": "p", "namespace": "n"},
+				"spec":     map[string]any{"zones": []any{"a", "b"}, "other": []any{"c", "d"}},
+			}}
 			got := store.generateMetricsForObject(obj).metrics[0]
 
-			want := `kube_customresource_f{` + test.want + `,group="",version="",kind="",name="p",namespace="n"} 1.000000` + "\n"
+			var want string
+			for _, labels := range test.want {
+				want += `kube_customresource_f{` + labels + `,group="",version="",kind="",name="p",namespace="n"} 1.000000` + "\n"
+			}
+
 			if got != want {
 				t.Errorf("got  %q\nwant %q", got, want)
 			}
