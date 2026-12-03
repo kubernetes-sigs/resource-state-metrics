@@ -447,9 +447,14 @@ func Test_labelSet_addValue(t *testing.T) {
 				mapValue(map[string]resolver.Value{"type": scalarValue("Ready"), "status": scalarValue("True")}),
 				mapValue(map[string]resolver.Value{"type": scalarValue("Synced"), "status": scalarValue("False"), "reason": scalarValue("Err")}),
 			),
-			wantKeys:     []string{"reason", "status", "type"},
-			wantValues:   []string{"Err", "False", "Synced"},
-			wantExpanded: map[string][]string{"_": nil},
+			wantKeys:   []string{"reason", "status", "type"},
+			wantValues: []string{"Err", "False", "Synced"},
+		},
+		{
+			// Not empty, so no zero samples: the label has no items, as for a missing field.
+			name:  "a list with no item before its first skipped item adds no items",
+			label: "tag",
+			value: listValue(resolver.Value{}, scalarValue("a")),
 		},
 		{
 			name:         "a map after the stop still adds its labels, but no more items",
@@ -675,6 +680,7 @@ func TestFamilyType_evalValue(t *testing.T) {
 		{name: "stop in a nested list stops the outer list", expr: fakeExpression{value: listValue(listValue(scalarValue("1"), resolver.Value{}), scalarValue("3")), found: true}, traits: expanding, wantExpanded: []string{"1"}, wantOK: true},
 		{name: "missing field has no sample", expr: fakeExpression{}, traits: expanding},
 		{name: "evaluation error", expr: fakeExpression{err: errors.New("boom")}, traits: expanding, wantErr: true},
+		{name: "empty map has no sample and no error", expr: fakeExpression{value: mapValue(map[string]resolver.Value{}), found: true}, traits: expanding},
 		{name: "map is an error", expr: fakeExpression{value: mapValue(map[string]resolver.Value{"a": scalarValue("1")}), found: true}, traits: expanding, wantErr: true},
 		{name: "undeclared list is an error", expr: fakeExpression{value: listValue(scalarValue("1")), found: true}, wantErr: true},
 	}
@@ -877,6 +883,13 @@ func TestFamilyType_buildMetricStringLabelNames(t *testing.T) {
 			labels: []v1alpha1.Label{{Name: "ok", Value: "o.metadata.name"}, {Name: "bad", Value: "o.spec.("}},
 			value:  "1",
 			want:   `kube_customresource_f{ok="p",` + auto + "} 1.000000\n",
+		},
+		{
+			// Main gave no sample: the list had no scalar items, so the label's key was kept with none.
+			name:   "a list of maps label keeps the sample with the last map's keys",
+			labels: []v1alpha1.Label{{Name: "_", Value: "o.status.conditions"}},
+			value:  "1",
+			want:   `kube_customresource_f{reason="Err",status="False",type="Synced",` + auto + "} 1.000000\n",
 		},
 		{
 			// Main gives the same output: the last condition's keys win, the tags list expands alongside.

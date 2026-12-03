@@ -48,14 +48,14 @@ const (
 	expandedValueSentinel = "\x00"
 )
 
+// nonWordRegex matches non-alphanumeric characters for label key sanitization.
+var nonWordRegex = regexp.MustCompile(`\W`) //nolint:forbidigo // package-level
+
 // stringBuilderPool pools strings.Builder instances to reduce GC pressure
 // during metric generation. It does so by cutting down on the number of
 // allocations and deallocations of strings.Builder objects, which can be
 // significant when generating a large number of metrics, especially in
 // high-cardinality scenarios.
-// nonWordRegex matches non-alphanumeric characters for label key sanitization.
-var nonWordRegex = regexp.MustCompile(`\W`) //nolint:forbidigo // package-level
-
 var stringBuilderPool = sync.Pool{
 	New: func() interface{} {
 		return &strings.Builder{}
