@@ -276,7 +276,16 @@ func (ls *labelSet) addValue(name string, value resolver.Value) {
 		// Flatten first: flattenList can itself expand under this key, through a map that holds a list.
 		items, _ := ls.flattenList(name, value.List)
 		ls.preferOwnList(key, items, false)
-		ls.expand(key, items)
+
+		switch {
+		case len(items) > 0:
+			ls.expand(key, items)
+		case len(value.List) == 0:
+			// Zero samples, replacing what an earlier label put under this key.
+			ls.expand(key, nil)
+		}
+		// A list that is not empty but has no item before its first map or skipped item, such as a list of maps,
+		// adds the labels of its maps and no items, so the object keeps its sample. Only an empty value gives zero.
 	case resolver.KindMap:
 		if len(value.Map) == 0 {
 			// Zero samples, replacing what an earlier label put under this key.
@@ -491,7 +500,12 @@ func (f *FamilyType) evalValue(ctx context.Context, metric compiledMetric, obj m
 		}
 
 		return "", items, len(items) > 0, nil
-	case resolver.KindMap, resolver.KindInvalid:
+	case resolver.KindMap:
+		if len(value.Map) == 0 {
+			// An empty map gives zero samples like an empty list, not an error, as the proposal says.
+			return "", nil, false, nil
+		}
+	case resolver.KindInvalid:
 	}
 
 	return "", nil, false, fmt.Errorf("metric value resolved to a %s, a scalar or a list is needed", value.Kind)
