@@ -260,7 +260,7 @@ func (ls *labelSet) allowed(key string) bool {
 // addValue flattens one label's value. A scalar is one label. A list expands into one sample per item under the label
 // name, and an empty list or map into zero samples. A map adds one label per entry, keyed by the entry alone when the
 // label name starts with "_" and by the label name plus the entry otherwise, nested maps are flattened the same way
-// and the first nested list with items expands under the label name.
+// and one nested list with items expands under the label name (see expandMapList).
 //
 // Each call is one label. A label replaces what earlier labels put under the same key (see claim).
 func (ls *labelSet) addValue(name string, value resolver.Value) {
@@ -339,8 +339,8 @@ func (ls *labelSet) flattenList(name string, list []resolver.Value) ([]string, b
 	return items, stopped
 }
 
-// addMap adds the scalar entries of a map as labels in key order and expands its first nested list with items
-// under the label name (see expandMapList).
+// addMap adds the scalar entries of a map as labels in key order, and expandMapList decides which of its nested lists
+// expands under the label name.
 func (ls *labelSet) addMap(name string, expand bool, entries map[string]resolver.Value) {
 	key := sanitizeKey(name)
 
@@ -369,11 +369,25 @@ func (ls *labelSet) addMap(name string, expand bool, entries map[string]resolver
 // expandMapList expands a list found inside a label's map value under the label name. Only the first list with items,
 // in key order, is expanded: the items of several lists under one label name could not be told apart, and their
 // positions would pair with the wrong metric values. The old CEL flattening let them collide by index, so the output
-// depended on map order. Further lists are recorded in ignoredMapLists. An empty list in a map adds nothing.
+// depended on map order. The one exception to taking only the first list is a later list under the same key, such as
+// the args of the next container in a list of containers. That list replaces the list taken so far, the same way a
+// later scalar key replaces an earlier one. Lists under other keys are recorded in ignoredMapLists. An empty list in a
+// map adds nothing.
 func (ls *labelSet) expandMapList(key, mapKey string, items []string) {
 	if len(items) == 0 {
 		// A map with entries is not empty: an empty list in it adds no label, it does not drop the object's samples.
 		// Only a label whose own value is an empty list or map gives zero samples.
+		return
+	}
+
+	if ls.mapListTaken && mapKey == ls.mapListKey {
+		// With [{name: app, args: [--a]}, {name: sidecar, args: [--b]}] this pairs name="sidecar" with its own
+		// args, --b, not with app's --a. The old CEL flattening merged the two lists item by item, which could keep
+		// some of app's args or repeat an arg. A key that was dropped, or replaced by a flat label, stays that way.
+		if _, ok := ls.expanded[key]; ok {
+			ls.expanded[key] = items
+		}
+
 		return
 	}
 
