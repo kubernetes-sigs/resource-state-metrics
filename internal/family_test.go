@@ -511,13 +511,52 @@ func Test_labelSet_addValue(t *testing.T) {
 			wantExpanded: map[string][]string{"_": {"3"}},
 		},
 		{
-			name:  "a map of empty lists keeps the key with no values",
+			// A map with entries is not empty, so it does not take the object's samples away.
+			name:  "empty lists in a map add nothing",
 			label: "_",
 			value: mapValue(map[string]resolver.Value{
 				"a": listValue(),
 				"b": listValue(),
 			}),
-			wantExpanded: map[string][]string{"_": nil},
+		},
+		{
+			name:  "an empty list in a map keeps the map's other labels",
+			label: "meta",
+			value: mapValue(map[string]resolver.Value{
+				"x": scalarValue("1"),
+				"e": listValue(),
+			}),
+			wantKeys:   []string{"metax"},
+			wantValues: []string{"1"},
+		},
+		{
+			// The list under "a" comes first and contains the map with the list under "t", so its own item wins.
+			name:  "a list in a map wins over a list in a map inside it",
+			label: "meta",
+			value: mapValue(map[string]resolver.Value{
+				"a": listValue(scalarValue("p"), mapValue(map[string]resolver.Value{"t": listValue(scalarValue("x"), scalarValue("y"))})),
+			}),
+			wantExpanded: map[string][]string{"meta": {"p"}},
+			wantIgnored:  []string{"t"},
+		},
+		{
+			name:  "a list in a map with no items of its own keeps the list inside it",
+			label: "meta",
+			value: mapValue(map[string]resolver.Value{
+				"a": listValue(mapValue(map[string]resolver.Value{"t": listValue(scalarValue("x"))})),
+			}),
+			wantExpanded: map[string][]string{"meta": {"x"}},
+		},
+		{
+			// "a" takes the list slot first, so both the item list under "b" and the list in the map inside it are ignored.
+			name:  "a later list in a map stays ignored together with the list inside it",
+			label: "meta",
+			value: mapValue(map[string]resolver.Value{
+				"a": listValue(scalarValue("1")),
+				"b": listValue(scalarValue("p"), mapValue(map[string]resolver.Value{"t": listValue(scalarValue("x"))})),
+			}),
+			wantExpanded: map[string][]string{"meta": {"1"}},
+			wantIgnored:  []string{"t", "b"},
 		},
 		{
 			name:  "only the first list across the maps of a list expands",
