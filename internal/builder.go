@@ -24,7 +24,6 @@ import (
 	"time"
 
 	"github.com/kubernetes-sigs/resource-state-metrics/pkg/apis/resourcestatemetrics/v1alpha1"
-	"github.com/prometheus/client_golang/prometheus"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -70,8 +69,7 @@ func buildStore(
 	labels []v1alpha1.Label,
 	celCostLimit uint64,
 	celTimeout time.Duration,
-	celEvaluations *prometheus.CounterVec,
-	resolverEvaluations *prometheus.CounterVec,
+	evaluations *evaluationCounters,
 	namespace, name string,
 	storeCardinalityLimit int64,
 	warningRatio float64,
@@ -87,8 +85,7 @@ func buildStore(
 		family.createdAt = familyCreatedAt
 		family.celCostLimit = celCostLimit
 		family.celTimeout = celTimeout
-		family.celEvaluations = celEvaluations
-		family.resolverEvaluations = resolverEvaluations
+		family.evaluations = evaluations
 		family.managedRMMNamespace = namespace
 		family.managedRMMName = name
 

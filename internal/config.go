@@ -44,8 +44,7 @@ type configurer struct {
 	resource                   *v1alpha1.ResourceMetricsMonitor
 	celCostLimit               uint64
 	celTimeout                 time.Duration
-	celEvaluations             *prometheus.CounterVec
-	resolverEvaluations        *prometheus.CounterVec
+	evaluations                *evaluationCounters
 	resourceCardinalityDefault int64
 	cardinalityWarningRatio    float64
 	starlarkTimeout            time.Duration
@@ -64,8 +63,7 @@ func newConfigurer(
 	resource *v1alpha1.ResourceMetricsMonitor,
 	celCostLimit uint64,
 	celTimeout time.Duration,
-	celEvaluations *prometheus.CounterVec,
-	resolverEvaluations *prometheus.CounterVec,
+	evaluations *evaluationCounters,
 	resourceCardinalityDefault int64,
 	cardinalityWarningRatio float64,
 	starlarkTimeout time.Duration,
@@ -80,8 +78,7 @@ func newConfigurer(
 		resource:                   resource,
 		celCostLimit:               celCostLimit,
 		celTimeout:                 celTimeout,
-		celEvaluations:             celEvaluations,
-		resolverEvaluations:        resolverEvaluations,
+		evaluations:                evaluations,
 		resourceCardinalityDefault: resourceCardinalityDefault,
 		cardinalityWarningRatio:    cardinalityWarningRatio,
 		starlarkTimeout:            starlarkTimeout,
@@ -242,8 +239,7 @@ func (c *configurer) buildStoreFromConfig(ctx context.Context, store *v1alpha1.S
 		store.Labels,
 		c.celCostLimit,
 		c.celTimeout,
-		c.celEvaluations,
-		c.resolverEvaluations,
+		c.evaluations,
 		c.resource.GetNamespace(),
 		c.resource.GetName(),
 		storeCardinalityLimit,

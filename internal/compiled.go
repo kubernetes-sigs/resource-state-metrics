@@ -161,7 +161,7 @@ func (f *FamilyType) expressionResolver(metricResolver v1alpha1.ResolverType) (v
 			timeout = time.Duration(resolver.CELDefaultTimeout) * time.Second
 		}
 
-		return kind, resolver.NewCELResolver(f.logger, costLimit, timeout, f.celEvaluations, f.managedRMMNamespace, f.managedRMMName, f.Name), nil
+		return kind, resolver.NewCELResolver(f.logger, costLimit, timeout, f.evaluations.celCounter(), f.managedRMMNamespace, f.managedRMMName, f.Name), nil
 	case v1alpha1.ResolverTypeStarlark:
 		return kind, nil, fmt.Errorf("starlark resolver requires starlark config in family %q", f.Name)
 	default:
@@ -526,7 +526,7 @@ func (m compiledMetric) declared(kind resolver.Kind) bool {
 	return false
 }
 
-// countEvaluation increments the resolver evaluation counter, and the deprecated CEL counter for a CEL metric.
+// countEvaluation counts an evaluation in resolver_evaluations_total, and in the deprecated CEL counter for CEL.
 // For CEL, a missing field counts as an error, as the old Resolve counted cel-go's "no such key" error, so the
 // CEL alerts keep their meaning. Other resolvers had no counter before, and a missing optional field is not a
 // failure for them. An expression that did not compile counts as an error on every evaluation through its
@@ -547,11 +547,5 @@ func (f *FamilyType) countEvaluation(kind v1alpha1.ResolverType, found bool, err
 		result = "error"
 	}
 
-	if f.resolverEvaluations != nil {
-		f.resolverEvaluations.WithLabelValues(f.managedRMMNamespace, f.managedRMMName, f.Name, string(kind), result).Inc()
-	}
-
-	if kind == v1alpha1.ResolverTypeCEL && f.celEvaluations != nil {
-		f.celEvaluations.WithLabelValues(f.managedRMMNamespace, f.managedRMMName, f.Name, result).Inc()
-	}
+	f.evaluations.inc(f.managedRMMNamespace, f.managedRMMName, f.Name, kind, result)
 }

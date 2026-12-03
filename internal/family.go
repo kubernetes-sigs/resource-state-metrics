@@ -32,7 +32,6 @@ import (
 	"github.com/kubernetes-sigs/resource-state-metrics/pkg/apis/resourcestatemetrics/v1alpha1"
 	"github.com/kubernetes-sigs/resource-state-metrics/pkg/metricutil"
 	"github.com/kubernetes-sigs/resource-state-metrics/pkg/resolver"
-	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/klog/v2"
 )
@@ -105,8 +104,7 @@ type FamilyType struct {
 	logger              klog.Logger
 	celCostLimit        uint64
 	celTimeout          time.Duration
-	celEvaluations      *prometheus.CounterVec
-	resolverEvaluations *prometheus.CounterVec
+	evaluations         *evaluationCounters
 	managedRMMNamespace string
 	managedRMMName      string
 	createdAt           time.Time
