@@ -275,12 +275,7 @@ func (ls *labelSet) addValue(name string, value resolver.Value) {
 	case resolver.KindList:
 		// Flatten first: flattenList can itself expand under this key, through a map that holds a list.
 		items, _ := ls.flattenList(name, value.List)
-		if len(items) > 0 && ls.mapListTaken {
-			// The label's own list wins over a list found in one of its maps: one list per label name.
-			delete(ls.expanded, key)
-			ls.ignoredMapLists = append(ls.ignoredMapLists, ls.mapListKey)
-		}
-
+		ls.preferOwnList(key, items, false)
 		ls.expand(key, items)
 	case resolver.KindMap:
 		if len(value.Map) == 0 {
@@ -351,7 +346,9 @@ func (ls *labelSet) addMap(name string, expand bool, entries map[string]resolver
 				ls.add(name+k, item.Scalar)
 			}
 		case resolver.KindList:
+			takenBefore := ls.mapListTaken
 			items, _ := ls.flattenList(name, item.List)
+			ls.preferOwnList(key, items, takenBefore)
 			ls.expandMapList(key, k, items)
 		case resolver.KindMap:
 			ls.addMap(name, expand, item.Map)
@@ -363,11 +360,11 @@ func (ls *labelSet) addMap(name string, expand bool, entries map[string]resolver
 // expandMapList expands a list found inside a label's map value under the label name. Only the first list with items,
 // in key order, is expanded: the items of several lists under one label name could not be told apart, and their
 // positions would pair with the wrong metric values. The old CEL flattening let them collide by index, so the output
-// depended on map order. Further lists are recorded in ignoredMapLists. An empty list adds no items, as before.
+// depended on map order. Further lists are recorded in ignoredMapLists. An empty list in a map adds nothing.
 func (ls *labelSet) expandMapList(key, mapKey string, items []string) {
 	if len(items) == 0 {
-		ls.expand(key, nil)
-
+		// A map with entries is not empty: an empty list in it adds no label, it does not drop the object's samples.
+		// Only a label whose own value is an empty list or map gives zero samples.
 		return
 	}
 
@@ -380,6 +377,20 @@ func (ls *labelSet) expandMapList(key, mapKey string, items []string) {
 	ls.mapListTaken = true
 	ls.mapListKey = mapKey
 	ls.expand(key, items)
+}
+
+// preferOwnList keeps one list per label name when a list holds a map that holds a list. Flattening the outer list
+// may have expanded the inner one and taken the label's list slot; when the outer list has items of its own, it comes
+// first and contains the inner one, so its items win and the inner list is recorded as ignored. takenBefore says
+// whether the slot was already taken before the outer list was flattened, in which case nothing was taken by it.
+func (ls *labelSet) preferOwnList(key string, items []string, takenBefore bool) {
+	if len(items) == 0 || takenBefore || !ls.mapListTaken {
+		return
+	}
+
+	delete(ls.expanded, key)
+	ls.ignoredMapLists = append(ls.ignoredMapLists, ls.mapListKey)
+	ls.mapListTaken = false
 }
 
 // scalarItems returns the scalar items of a value list in order, flattening nested lists.
