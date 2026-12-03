@@ -191,6 +191,7 @@ func (c *Controller) processAddOrUpdate(ctx context.Context, stores *sync.Map, _
 func (c *Controller) processDelete(stores *sync.Map, resource *v1alpha1.ResourceMetricsMonitor) error {
 	stores.Delete(resource.GetUID())
 	c.resourcesMonitored.DeleteLabelValues(resource.GetNamespace(), resource.GetName())
+	c.evaluations.forget(resource.GetNamespace(), resource.GetName())
 
 	// Clean up cardinality tracking
 	c.globalCardinalityManager.DeleteResource(resource.GetUID())

@@ -62,6 +62,17 @@ func (c *evaluationCounters) inc(namespace, name, family string, kind v1alpha1.R
 	}
 }
 
+// forget removes the series of a deleted ResourceMetricsMonitor, so they don't stay on /metrics.
+func (c *evaluationCounters) forget(namespace, name string) {
+	if c == nil {
+		return
+	}
+
+	monitor := prometheus.Labels{"namespace": namespace, "name": name}
+	c.resolver.DeletePartialMatch(monitor)
+	c.cel.DeletePartialMatch(monitor)
+}
+
 // celCounter returns the deprecated CEL counter for the CEL resolver's old Resolve, or nil.
 func (c *evaluationCounters) celCounter() *prometheus.CounterVec {
 	if c == nil {
