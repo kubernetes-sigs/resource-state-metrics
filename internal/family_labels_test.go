@@ -1,0 +1,176 @@
+/*
+Copyright 2026 The Kubernetes resource-state-metrics Authors.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package internal
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/kubernetes-sigs/resource-state-metrics/pkg/apis/resourcestatemetrics/v1alpha1"
+	"github.com/kubernetes-sigs/resource-state-metrics/pkg/resolver"
+	"github.com/prometheus/common/expfmt"
+	"github.com/prometheus/common/model"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/klog/v2"
+)
+
+// TestExportedLabelNames checks the label names each resolver path exports, and that the exposition parses.
+func TestExportedLabelNames(t *testing.T) {
+	t.Parallel()
+
+	const autoLabels = `group="g",version="v1",kind="K",name="o",namespace="ns"`
+
+	tests := []struct {
+		key  string
+		want string
+		// wantPrefixed is the name after labelPrefix or label_prefix with "label_".
+		wantPrefixed string
+	}{
+		{key: "envType", want: "env_type", wantPrefixed: "label_env_type"},
+		{key: "env_type", want: "env_type", wantPrefixed: "label_env_type"},
+		{key: "app.kubernetes.io/name", want: "app_kubernetes_io_name", wantPrefixed: "label_app_kubernetes_io_name"},
+		{key: "foo-bar", want: "foo_bar", wantPrefixed: "label_foo_bar"},
+		{key: "key1", want: "key_1", wantPrefixed: "label_key_1"},
+		{key: "9invalid", want: "_9_invalid", wantPrefixed: "label__9_invalid"},
+		{key: "123foo", want: "_123_foo", wantPrefixed: "label__123_foo"},
+		{key: "9", want: "_9", wantPrefixed: "label__9"},
+		{key: "123", want: "_123", wantPrefixed: "label__123"},
+		{key: "_9invalid", want: "_9_invalid", wantPrefixed: "label__9_invalid"},
+		{key: "é9", want: "_9", wantPrefixed: "label__9"},
+		{key: "9éX", want: "_9_x", wantPrefixed: "label__9_x"},
+		{key: "９foo", want: "_foo", wantPrefixed: "label__foo"},
+	}
+
+	for _, test := range tests {
+		families := map[string]struct {
+			family v1alpha1.Family
+			want   string
+		}{
+			"unstructured label name": {
+				family: expressionFamily(v1alpha1.ResolverTypeUnstructured, v1alpha1.Label{Name: test.key, Value: "spec.v"}),
+				want:   test.want + `="x",` + autoLabels,
+			},
+			"cel label name": {
+				family: expressionFamily(v1alpha1.ResolverTypeCEL, v1alpha1.Label{Name: test.key, Value: "o.spec.v"}),
+				want:   test.want + `="x",` + autoLabels,
+			},
+			"cel map expansion": {
+				family: expressionFamily(v1alpha1.ResolverTypeCEL,
+					v1alpha1.Label{Name: "_", Value: "o.spec.labels"}, v1alpha1.Label{Name: "item", Value: "o.spec.list"}),
+				want: test.want + `="x",`,
+			},
+			"cel labelPrefix": {
+				family: expressionFamily(v1alpha1.ResolverTypeCEL,
+					v1alpha1.Label{Name: "_", Value: "labelPrefix(o.spec.labels, 'label_')"}, v1alpha1.Label{Name: "item", Value: "o.spec.list"}),
+				want: test.wantPrefixed + `="x",`,
+			},
+			"starlark labels": {
+				family: starlarkFamily(`obj["spec"]["labels"]`),
+				want:   test.want + `="x",` + autoLabels,
+			},
+			"starlark label_prefix": {
+				family: starlarkFamily(`label_prefix(obj["spec"]["labels"], "label_")`),
+				want:   test.wantPrefixed + `="x",` + autoLabels,
+			},
+		}
+
+		for name, tc := range families {
+			t.Run(fmt.Sprintf("%s/%q", name, test.key), func(t *testing.T) {
+				t.Parallel()
+
+				got := exposition(t, tc.family, map[string]any{
+					"v":      "x",
+					"list":   []any{"y"},
+					"labels": map[string]any{test.key: "x"},
+				})
+
+				if want := "kube_customresource_" + tc.family.Name + "{" + tc.want; !strings.Contains(got, want) {
+					t.Errorf("exposition does not contain %s\n%s", want, got)
+				}
+
+				parser := expfmt.NewTextParser(model.LegacyValidation)
+				if _, err := parser.TextToMetricFamilies(strings.NewReader(got)); err != nil {
+					t.Errorf("exposition does not parse: %v\n%s", err, got)
+				}
+			})
+		}
+	}
+}
+
+func TestSanitizeKeyIdempotence(t *testing.T) {
+	t.Parallel()
+
+	for _, key := range []string{"", "___", "env_type", "envType", "key1", "9invalid", "123foo", "9", "123", "_9_invalid", "é9", "9éX", "９foo"} {
+		t.Run(key, func(t *testing.T) {
+			t.Parallel()
+
+			once := sanitizeKey(key)
+			if twice := sanitizeKey(once); twice != once {
+				t.Errorf("sanitizeKey is not idempotent: %q became %q", once, twice)
+			}
+		})
+	}
+}
+
+func expressionFamily(resolverType v1alpha1.ResolverType, labels ...v1alpha1.Label) v1alpha1.Family {
+	return v1alpha1.Family{
+		Name:    "test_family",
+		Help:    "test_help",
+		Metrics: []v1alpha1.Metric{{Labels: labels, Value: "1", Resolver: resolverType}},
+	}
+}
+
+func starlarkFamily(labels string) v1alpha1.Family {
+	return v1alpha1.Family{
+		Name: "test_family",
+		Help: "test_help",
+		Starlark: &v1alpha1.StarlarkConfig{
+			Script: `families = [family(name="test_family", help="test_help", kind="gauge", samples=[metric(labels=` + labels + `, value=1.0)])]`,
+		},
+	}
+}
+
+// exposition returns what the metrics endpoint writes for one object with the given spec.
+func exposition(t *testing.T, family v1alpha1.Family, spec map[string]any) string {
+	t.Helper()
+
+	f := &FamilyType{Family: family}
+	if family.Starlark != nil {
+		f.starlarkResolver = resolver.NewStarlarkResolver(klog.NewKlogr(), family.Starlark.Script, time.Second, 100000)
+	}
+
+	families := []*FamilyType{f}
+	store := newStore(klog.NewKlogr(), buildMetricHeaders(families), families, v1alpha1.ResolverTypeNone, nil, 0, 0)
+
+	if err := store.Add(&unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "g/v1",
+		"kind":       "K",
+		"metadata":   map[string]any{"name": "o", "namespace": "ns", "uid": "u"},
+		"spec":       spec,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+
+	var builder strings.Builder
+	if err := newMetricsWriter(store).writeStores(&builder); err != nil {
+		t.Fatal(err)
+	}
+
+	return builder.String()
+}

@@ -471,9 +471,16 @@ func collectIndexedResolvedValues(resolved map[string]string) []string {
 	return staged[:end:end]
 }
 
-// sanitizeKey converts a label key to snake_case and strips non-alphanumeric characters.
+// sanitizeKey converts a label key to snake_case and replaces non-alphanumeric characters with underscores.
+// A key that would start with a digit is prefixed with an underscore, since Prometheus rejects
+// the whole scrape otherwise.
 func sanitizeKey(s string) string {
-	return strcase.ToSnake(nonWordRegex.ReplaceAllString(s, "_"))
+	key := strcase.ToSnake(nonWordRegex.ReplaceAllString(s, "_"))
+	if key != "" && key[0] >= '0' && key[0] <= '9' {
+		return "_" + key
+	}
+
+	return key
 }
 
 // extractAndSortExpandedMetricValues extracts expanded values from the sentinel key and co-sorts them with labels to maintain index correspondence.
