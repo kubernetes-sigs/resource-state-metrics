@@ -460,6 +460,13 @@ func Test_labelSet_addValue(t *testing.T) {
 			wantExpanded: map[string][]string{"tag": {"a"}},
 		},
 		{
+			// The old CEL flattening kept each nested list's own indices, so [[1,2],[3]] collided at #0 and gave 3, 2.
+			name:         "nested lists flatten in order",
+			label:        "tag",
+			value:        listValue(listValue(scalarValue("1"), scalarValue("2")), listValue(scalarValue("3"))),
+			wantExpanded: map[string][]string{"tag": {"1", "2", "3"}},
+		},
+		{
 			name:         "stop in a nested list stops the outer list",
 			label:        "tag",
 			value:        listValue(listValue(scalarValue("a"), resolver.Value{}, scalarValue("c")), listValue(scalarValue("d"))),
@@ -664,6 +671,7 @@ func TestFamilyType_evalValue(t *testing.T) {
 		{name: "list starting with a skipped item is an error", expr: fakeExpression{value: listValue(resolver.Value{}, scalarValue("2")), found: true}, traits: expanding, wantErr: true},
 		{name: "list of maps is an error", expr: fakeExpression{value: listValue(mapValue(map[string]resolver.Value{"a": scalarValue("1")})), found: true}, traits: expanding, wantErr: true},
 		{name: "list stops at a map item", expr: fakeExpression{value: listValue(scalarValue("1"), mapValue(map[string]resolver.Value{"a": scalarValue("x")}), scalarValue("3")), found: true}, traits: expanding, wantExpanded: []string{"1"}, wantOK: true},
+		{name: "nested lists flatten in order", expr: fakeExpression{value: listValue(listValue(scalarValue("1"), scalarValue("2")), listValue(scalarValue("3"))), found: true}, traits: expanding, wantExpanded: []string{"1", "2", "3"}, wantOK: true},
 		{name: "stop in a nested list stops the outer list", expr: fakeExpression{value: listValue(listValue(scalarValue("1"), resolver.Value{}), scalarValue("3")), found: true}, traits: expanding, wantExpanded: []string{"1"}, wantOK: true},
 		{name: "missing field has no sample", expr: fakeExpression{}, traits: expanding},
 		{name: "evaluation error", expr: fakeExpression{err: errors.New("boom")}, traits: expanding, wantErr: true},
