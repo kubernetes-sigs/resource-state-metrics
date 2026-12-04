@@ -109,8 +109,17 @@ type Controller struct {
 	// in between.
 	seriesOwnersMu sync.Mutex
 	seriesOwners   map[string]types.UID
+	// builds holds each monitor's installed build, under seriesOwnersMu. A cardinality pass records and persists only
+	// while the build it measured is the one installed.
+	builds map[types.UID]*builtMonitor
+	// statusLocks holds a *sync.Mutex per monitor UID, so the cardinality passes of one monitor persist its status one
+	// at a time.
+	statusLocks sync.Map
 	// cardinalityPasses tracks the cardinality goroutines builds start, so tests can wait for them.
-	cardinalityPasses        sync.WaitGroup
+	cardinalityPasses sync.WaitGroup
+	// cardinalityPollInterval and cardinalityPollTimeout pace a pass's wait for its stores to sync.
+	cardinalityPollInterval  time.Duration
+	cardinalityPollTimeout   time.Duration
 	options                  *options.Options
 	globalCardinalityManager *GlobalCardinalityManager
 
@@ -146,14 +155,16 @@ func NewController(
 	)
 
 	controller := &Controller{
-		kubeclientset:      kubeClientset,
-		rsmClientset:       rsmClientset,
-		dynamicClientset:   dynamicClientset,
-		resourceDiscovery:  NewResourceDiscovery(discoveryClient, logger),
-		rsmInformerFactory: informers.NewSharedInformerFactory(rsmClientset, 0),
-		workqueue:          workqueue.NewTypedRateLimitingQueue[workItem](ratelimiter),
-		recorder:           recorder,
-		options:            options,
+		kubeclientset:           kubeClientset,
+		rsmClientset:            rsmClientset,
+		dynamicClientset:        dynamicClientset,
+		resourceDiscovery:       NewResourceDiscovery(discoveryClient, logger),
+		rsmInformerFactory:      informers.NewSharedInformerFactory(rsmClientset, 0),
+		workqueue:               workqueue.NewTypedRateLimitingQueue[workItem](ratelimiter),
+		recorder:                recorder,
+		options:                 options,
+		cardinalityPollInterval: defaultCardinalityPollInterval,
+		cardinalityPollTimeout:  defaultCardinalityPollTimeout,
 		globalCardinalityManager: NewGlobalCardinalityManager(
 			*options.GlobalCardinalityLimit,
 			*options.ResourceCardinalityDefault,
@@ -207,7 +218,7 @@ func (c *Controller) Run(ctx context.Context, workers int) error {
 	c.eventsProcessed = promauto.With(registry).NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace,
 		Name:      "events_processed_total",
-		Help:      "Total number of events processed by type and status.",
+		Help:      "Total number of events processed by type and status: success, failed, or skipped for a monitor replaced under the same name.",
 	}, []string{"namespace", "name", "event_type", "status"})
 
 	c.evaluations = newEvaluationCounters(registry, namespace)
@@ -504,7 +515,7 @@ func (c *Controller) handleObject(ctx context.Context, objectI interface{}, even
 
 	switch o := object.(type) {
 	case *v1alpha1.ResourceMetricsMonitor:
-		return c.handleEvent(ctx, &c.stores, event, o)
+		return c.handleEvent(ctx, event, o)
 	default:
 		logger.Error(stderrors.New("unknown object type"), "cannot handle object")
 

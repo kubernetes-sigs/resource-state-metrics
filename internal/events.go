@@ -45,21 +45,25 @@ const (
 	updateEvent
 	deleteEvent
 
-	// cardinalityPollInterval is how often the cardinality poller checks for store metrics before computing cardinality status.
+	// defaultCardinalityPollInterval is how often the cardinality poller checks for store metrics before computing cardinality status.
 	// NOTE This should be small enough to catch high-cardinality scenarios in a timely manner, but not so small as to cause excessive API calls or CPU usage while waiting for metrics to appear.
-	cardinalityPollInterval = 500 * time.Millisecond
-	// cardinalityPollTimeout is the maximum time to wait for store metrics to appear before computing cardinality status anyway.
-	cardinalityPollTimeout = 5 * time.Second
+	defaultCardinalityPollInterval = 500 * time.Millisecond
+	// defaultCardinalityPollTimeout is the maximum time to wait for store metrics to appear before computing cardinality status anyway.
+	defaultCardinalityPollTimeout = 5 * time.Second
 )
 
 func (e eventType) String() string {
 	return []string{"addEvent", "updateEvent", "deleteEvent"}[e]
 }
 
-func (c *Controller) handleEvent(ctx context.Context, stores *sync.Map, event string, object metav1.Object) error {
+func (c *Controller) handleEvent(ctx context.Context, event string, object metav1.Object) error {
 	logger := klog.FromContext(ctx)
 
 	resource, err := c.validateAndPrepareResource(ctx, object, event)
+	if errors.Is(err, errReplaced) {
+		return c.skipReplaced(ctx, object, event)
+	}
+
 	if err != nil {
 		logger.Error(err, "resource validation and preparation failed")
 		c.eventsProcessed.WithLabelValues(object.GetNamespace(), object.GetName(), event, "failed").Inc()
@@ -73,12 +77,9 @@ func (c *Controller) handleEvent(ctx context.Context, stores *sync.Map, event st
 	emitDone := make(chan struct{})
 	defer close(emitDone)
 
-	err = c.processEvent(ctx, stores, event, resource, emitDone)
+	err = c.processEvent(ctx, event, resource, emitDone)
 	if errors.Is(err, errReplaced) {
-		logger.V(2).Info("Skipping event for a replaced ResourceMetricsMonitor", "resource", klog.KObj(resource))
-		c.eventsProcessed.WithLabelValues(resource.GetNamespace(), resource.GetName(), event, "skipped").Inc()
-
-		return nil
+		return c.skipReplaced(ctx, resource, event)
 	}
 
 	if err != nil {
@@ -88,7 +89,12 @@ func (c *Controller) handleEvent(ctx context.Context, stores *sync.Map, event st
 		return nil
 	}
 
-	if _, err := c.emitSuccess(ctx, resource, metav1.ConditionTrue, fmt.Sprintf("Event handler successfully processed event: %s", event)); err != nil {
+	_, err = c.emitSuccess(ctx, resource, metav1.ConditionTrue, fmt.Sprintf("Event handler successfully processed event: %s", event))
+	if errors.Is(err, errReplaced) {
+		return c.skipReplaced(ctx, resource, event)
+	}
+
+	if err != nil {
 		logger.Error(fmt.Errorf("failed to emit success on %s: %w", klog.KObj(resource).String(), err), "cannot update the resource")
 		c.eventsProcessed.WithLabelValues(resource.GetNamespace(), resource.GetName(), event, "failed").Inc()
 
@@ -96,6 +102,14 @@ func (c *Controller) handleEvent(ctx context.Context, stores *sync.Map, event st
 	}
 
 	c.eventsProcessed.WithLabelValues(resource.GetNamespace(), resource.GetName(), event, "success").Inc()
+
+	return nil
+}
+
+// skipReplaced logs and counts an event for a monitor replaced under the same name.
+func (c *Controller) skipReplaced(ctx context.Context, object metav1.Object, event string) error {
+	klog.FromContext(ctx).V(2).Info("Skipping event for a replaced ResourceMetricsMonitor", "resource", klog.KObj(object))
+	c.eventsProcessed.WithLabelValues(object.GetNamespace(), object.GetName(), event, "skipped").Inc()
 
 	return nil
 }
@@ -126,10 +140,10 @@ func (c *Controller) validateAndPrepareResource(ctx context.Context, o metav1.Ob
 	return updatedResource, nil
 }
 
-func (c *Controller) processEvent(ctx context.Context, stores *sync.Map, event string, resource *v1alpha1.ResourceMetricsMonitor, emitDone <-chan struct{}) error {
+func (c *Controller) processEvent(ctx context.Context, event string, resource *v1alpha1.ResourceMetricsMonitor, emitDone <-chan struct{}) error {
 	switch event {
 	case addEvent.String(), updateEvent.String():
-		return c.processAddOrUpdate(ctx, stores, event, resource, emitDone)
+		return c.processAddOrUpdate(ctx, resource, emitDone)
 	default:
 		logger := klog.FromContext(ctx)
 		logger.Error(fmt.Errorf("unknown event type (%s)", event), "cannot process the resource")
@@ -140,14 +154,14 @@ func (c *Controller) processEvent(ctx context.Context, stores *sync.Map, event s
 	}
 }
 
-func (c *Controller) processAddOrUpdate(ctx context.Context, stores *sync.Map, _ string, resource *v1alpha1.ResourceMetricsMonitor, emitDone <-chan struct{}) error {
+func (c *Controller) processAddOrUpdate(ctx context.Context, resource *v1alpha1.ResourceMetricsMonitor, emitDone <-chan struct{}) error {
 	namespace, name, uid := resource.GetNamespace(), resource.GetName(), resource.GetUID()
 
 	if !c.claimSeries(namespace, name, uid) {
 		return errReplaced
 	}
 
-	built := newConfigurer(
+	build := newConfigurer(
 		c.dynamicClientset,
 		c.resourceDiscovery,
 		resource,
@@ -159,8 +173,10 @@ func (c *Controller) processAddOrUpdate(ctx context.Context, stores *sync.Map, _
 		time.Duration(*c.options.StarlarkTimeout)*time.Second,
 		*c.options.StarlarkMaxSteps,
 	).build(ctx)
+	build.specGeneration = resource.GetGeneration()
+	built := &build
 
-	if !c.installBuild(stores, namespace, name, uid, built) {
+	if !c.installBuild(namespace, name, uid, built) {
 		return errReplaced
 	}
 
@@ -170,18 +186,12 @@ func (c *Controller) processAddOrUpdate(ctx context.Context, stores *sync.Map, _
 	// before persistCardinalityStatus runs, preventing concurrent Get-Modify-Update
 	// cycles from overwriting each other's changes.
 	c.cardinalityPasses.Go(func() {
-		_ = wait.PollUntilContextTimeout(ctx, cardinalityPollInterval, cardinalityPollTimeout, true, func(_ context.Context) (bool, error) {
-			storesI, ok := stores.Load(resource.GetUID())
-			if !ok {
+		_ = wait.PollUntilContextTimeout(ctx, c.cardinalityPollInterval, c.cardinalityPollTimeout, true, func(_ context.Context) (bool, error) {
+			if len(built.stores) == 0 {
 				return false, nil
 			}
 
-			storesList, ok := storesI.([]*StoreType)
-			if !ok || len(storesList) == 0 {
-				return false, nil
-			}
-
-			for _, store := range storesList {
+			for _, store := range built.stores {
 				if !store.IsSynced() {
 					return false, nil
 				}
@@ -196,7 +206,7 @@ func (c *Controller) processAddOrUpdate(ctx context.Context, stores *sync.Map, _
 			return
 		}
 
-		if err := c.updateCardinalityStatus(ctx, resource); err != nil {
+		if err := c.updateCardinalityStatus(ctx, resource, built); err != nil {
 			klog.FromContext(ctx).Error(err, "failed to update cardinality status")
 		}
 	})
@@ -212,11 +222,11 @@ func (c *Controller) handleDelete(namespace, name string, uid types.UID) {
 	resource.SetName(name)
 	resource.SetUID(uid)
 
-	c.processDelete(&c.stores, resource)
+	c.processDelete(resource)
 	c.eventsProcessed.WithLabelValues(namespace, name, deleteEvent.String(), "success").Inc()
 }
 
-func (c *Controller) processDelete(stores *sync.Map, resource *v1alpha1.ResourceMetricsMonitor) {
+func (c *Controller) processDelete(resource *v1alpha1.ResourceMetricsMonitor) {
 	namespace, name, uid := resource.GetNamespace(), resource.GetName(), resource.GetUID()
 
 	// Under seriesOwnersMu, so a cardinality pass of this monitor runs entirely before or after it, and an add that
@@ -224,7 +234,9 @@ func (c *Controller) processDelete(stores *sync.Map, resource *v1alpha1.Resource
 	c.seriesOwnersMu.Lock()
 	defer c.seriesOwnersMu.Unlock()
 
-	stores.Delete(uid)
+	c.stores.Delete(uid)
+	delete(c.builds, uid)
+	c.statusLocks.Delete(uid)
 	c.globalCardinalityManager.DeleteResource(uid)
 	c.globalCardinality.Set(float64(c.globalCardinalityManager.GetGlobalTotal()))
 
@@ -287,9 +299,10 @@ func (c *Controller) informerHas(namespace, name string, uid types.UID) bool {
 }
 
 // installBuild installs a build's stores and duplicate gauges, unless a monitor recreated under the same name claimed
-// the series since this one did. It reports whether it installed them. All of the monitor's gauges are cleared first,
-// which drops those of stores and families removed from the spec; the cardinality pass sets the rest again.
-func (c *Controller) installBuild(stores *sync.Map, namespace, name string, uid types.UID, built builtMonitor) bool {
+// the series since this one did, or a build made from a newer spec of the monitor is installed. It reports whether it
+// installed them. All of the monitor's gauges are cleared first, which drops those of stores and families removed from
+// the spec; the cardinality pass sets the rest again.
+func (c *Controller) installBuild(namespace, name string, uid types.UID, built *builtMonitor) bool {
 	c.seriesOwnersMu.Lock()
 	defer c.seriesOwnersMu.Unlock()
 
@@ -297,7 +310,16 @@ func (c *Controller) installBuild(stores *sync.Map, namespace, name string, uid 
 		return false
 	}
 
-	stores.Store(uid, built.stores)
+	if installed := c.builds[uid]; installed != nil && installed.specGeneration > built.specGeneration {
+		return false
+	}
+
+	if c.builds == nil {
+		c.builds = map[types.UID]*builtMonitor{}
+	}
+
+	c.builds[uid] = built
+	c.stores.Store(uid, built.stores)
 	c.forgetMonitorGauges(namespace, name)
 
 	for key, count := range built.duplicateStores {
@@ -313,23 +335,14 @@ func (c *Controller) installBuild(stores *sync.Map, namespace, name string, uid 
 	return true
 }
 
-// whileCurrent runs write under seriesOwnersMu if uid still owns the monitor's series and measured are still its
-// installed stores, and reports whether it ran. A delete, a recreated monitor's claim and a newer build's install all
-// change one of those under the same lock.
-func (c *Controller) whileCurrent(namespace, name string, uid types.UID, measured []*StoreType, write func()) bool {
+// whileCurrent runs write under seriesOwnersMu if uid still owns the monitor's series and built is its installed
+// build, and reports whether it ran. A delete, a recreated monitor's claim and a newer build's install all change one
+// of those under the same lock.
+func (c *Controller) whileCurrent(namespace, name string, uid types.UID, built *builtMonitor, write func()) bool {
 	c.seriesOwnersMu.Lock()
 	defer c.seriesOwnersMu.Unlock()
 
-	if c.seriesOwners[namespace+"/"+name] != uid {
-		return false
-	}
-
-	installed, ok := c.stores.Load(uid)
-	if !ok {
-		return false
-	}
-
-	if current, _ := installed.([]*StoreType); !sameBuild(current, measured) {
+	if c.seriesOwners[namespace+"/"+name] != uid || c.builds[uid] != built {
 		return false
 	}
 
@@ -338,9 +351,11 @@ func (c *Controller) whileCurrent(namespace, name string, uid types.UID, measure
 	return true
 }
 
-// sameBuild reports whether two store slices are the same build's.
-func sameBuild(a, b []*StoreType) bool {
-	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
+// statusLock returns the lock under which the cardinality passes of a monitor persist its status.
+func (c *Controller) statusLock(uid types.UID) *sync.Mutex {
+	lock, _ := c.statusLocks.LoadOrStore(uid, &sync.Mutex{})
+
+	return lock.(*sync.Mutex) //nolint:forcetypeassert // statusLocks only holds *sync.Mutex.
 }
 
 // forgetMonitorSeries removes every series labelled with a monitor's namespace and name, whatever its other labels,
@@ -381,6 +396,10 @@ func (c *Controller) emitSuccess(ctx context.Context, monitor *v1alpha1.Resource
 		return nil, fmt.Errorf("failed to get %s: %w", kObj, err)
 	}
 
+	if resource.GetUID() != monitor.GetUID() {
+		return nil, errReplaced
+	}
+
 	resource.Status.Set(resource, metav1.Condition{
 		Type:    v1alpha1.ConditionType[v1alpha1.ConditionTypeProcessed],
 		Status:  statusBool,
@@ -407,6 +426,10 @@ func (c *Controller) emitFailure(ctx context.Context, monitor *v1alpha1.Resource
 		return
 	}
 
+	if resource.GetUID() != monitor.GetUID() {
+		return
+	}
+
 	resource.Status.Set(resource, metav1.Condition{
 		Type:    v1alpha1.ConditionType[v1alpha1.ConditionTypeFailed],
 		Status:  metav1.ConditionTrue,
@@ -428,6 +451,10 @@ func (c *Controller) updateMetadata(ctx context.Context, resource *v1alpha1.Reso
 		gotResource, err := c.rsmClientset.ResourceStateMetricsV1alpha1().ResourceMetricsMonitors(resource.GetNamespace()).Get(pollCtx, resource.GetName(), metav1.GetOptions{})
 		if err != nil {
 			return false, fmt.Errorf("failed to get %s: %w", kObj, err)
+		}
+
+		if gotResource.GetUID() != resource.GetUID() {
+			return false, errReplaced
 		}
 
 		resource = gotResource.DeepCopy()
@@ -525,29 +552,15 @@ func hasThresholdExceeded(violations []ThresholdViolation) bool {
 }
 
 // updateCardinalityStatus aggregates cardinality from all stores for an RMM and updates status.
-func (c *Controller) updateCardinalityStatus(ctx context.Context, resource *v1alpha1.ResourceMetricsMonitor) error {
+func (c *Controller) updateCardinalityStatus(ctx context.Context, resource *v1alpha1.ResourceMetricsMonitor, built *builtMonitor) error {
 	logger := klog.FromContext(ctx)
 	kObj := klog.KObj(resource).String()
 
-	storesI, ok := c.stores.Load(resource.GetUID())
-	if !ok {
-		logger.V(2).Info("No stores found for resource", "resource", kObj)
-
-		return nil
-	}
-
-	stores, ok := storesI.([]*StoreType)
-	if !ok {
-		logger.Error(errors.New("failed to cast stores"), "cannot update cardinality status")
-
-		return nil
-	}
-
-	agg := c.aggregateStoreCardinality(stores, resource)
+	agg := c.aggregateStoreCardinality(built.stores, resource)
 
 	// A pass of a build that a delete, a monitor recreated under the same name or a newer build has replaced records
 	// nothing: its counts would stay in the global total and on series that are no longer its.
-	recorded := c.whileCurrent(resource.GetNamespace(), resource.GetName(), resource.GetUID(), stores, func() {
+	recorded := c.whileCurrent(resource.GetNamespace(), resource.GetName(), resource.GetUID(), built, func() {
 		c.globalCardinalityManager.UpdateResource(resource.GetUID(), agg.totalCardinality)
 
 		resourceViolations := c.globalCardinalityManager.CheckThresholds(resource.GetUID(), 0)
@@ -567,7 +580,7 @@ func (c *Controller) updateCardinalityStatus(ctx context.Context, resource *v1al
 		return nil
 	}
 
-	return c.persistCardinalityStatus(ctx, resource, agg)
+	return c.persistCardinalityStatus(ctx, resource, built, agg)
 }
 
 // recordCardinalityViolations increments the cardinality_exceeded_total metric for violations.
@@ -585,8 +598,18 @@ func (c *Controller) recordCardinalityViolations(resource *v1alpha1.ResourceMetr
 }
 
 // persistCardinalityStatus updates the RMM status with cardinality information.
-func (c *Controller) persistCardinalityStatus(ctx context.Context, resource *v1alpha1.ResourceMetricsMonitor, agg cardinalityAggregation) error {
+func (c *Controller) persistCardinalityStatus(ctx context.Context, resource *v1alpha1.ResourceMetricsMonitor, built *builtMonitor, agg cardinalityAggregation) error {
 	kObj := klog.KObj(resource).String()
+
+	// One pass of the monitor persists at a time, and only while its build is installed, so an older build's status
+	// can't land after a newer build's.
+	lock := c.statusLock(resource.GetUID())
+	lock.Lock()
+	defer lock.Unlock()
+
+	if !c.whileCurrent(resource.GetNamespace(), resource.GetName(), resource.GetUID(), built, func() {}) {
+		return nil
+	}
 
 	gotResource, err := c.rsmClientset.ResourceStateMetricsV1alpha1().ResourceMetricsMonitors(resource.GetNamespace()).
 		Get(ctx, resource.GetName(), metav1.GetOptions{})

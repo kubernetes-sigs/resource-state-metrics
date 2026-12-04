@@ -37,6 +37,9 @@ type configure interface {
 // builtMonitor is the result of a build: the stores to install, and the duplicate counts the duplicate_stores and
 // duplicate_families gauges report. The controller installs it only if the monitor still owns its series.
 type builtMonitor struct {
+	// specGeneration is the spec generation the build was made from. A build is never installed over one made from a
+	// newer spec.
+	specGeneration    int64
 	stores            []*StoreType
 	duplicateStores   map[string]int // store key -> stores beyond the first with that key
 	duplicateFamilies map[string]int // family name -> stores beyond the first with that family

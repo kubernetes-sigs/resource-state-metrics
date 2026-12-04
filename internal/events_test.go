@@ -20,6 +20,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
@@ -64,6 +65,8 @@ func newTestController() *Controller {
 			globalCardinality:        prometheus.NewGauge(prometheus.GaugeOpts{Name: "global_cardinality", Help: "test"}),
 			globalCardinalityLimit:   prometheus.NewGauge(prometheus.GaugeOpts{Name: "global_cardinality_limit", Help: "test"}),
 		},
+		cardinalityPollInterval: 10 * time.Millisecond,
+		cardinalityPollTimeout:  2 * time.Second,
 	}
 }
 
@@ -115,8 +118,7 @@ func TestProcessDelete_removesEveryMonitorSeries(t *testing.T) {
 	resource := &v1alpha1.ResourceMetricsMonitor{ObjectMeta: metav1.ObjectMeta{Name: "gone", Namespace: "ns", UID: uuid.NewUUID()}}
 	controller.claimSeries("ns", "gone", resource.GetUID())
 
-	var stores sync.Map
-	controller.processDelete(&stores, resource)
+	controller.processDelete(resource)
 
 	for _, collector := range []prometheus.Collector{
 		controller.resourcesMonitored, controller.resourceCardinality, controller.resourceCardinalityLimit, controller.storeCardinality,
@@ -329,7 +331,7 @@ func TestProcessAddOrUpdate(t *testing.T) {
 	close(emitted)
 
 	process := func(monitor *v1alpha1.ResourceMetricsMonitor) error {
-		return controller.processAddOrUpdate(ctx, &controller.stores, addEvent.String(), monitor, emitted)
+		return controller.processAddOrUpdate(ctx, monitor, emitted)
 	}
 
 	if err := process(podMonitor(uid, "kept", "dropped")); err != nil {
@@ -369,8 +371,25 @@ func TestProcessAddOrUpdate(t *testing.T) {
 	}
 }
 
-// A build that finishes after a monitor recreated under the same name claimed the series installs nothing.
-func TestInstallBuild_afterRecreatedMonitorClaimed(t *testing.T) {
+// installedBuild claims the series of ns/rmm for uid and installs an empty build, as an add does.
+func installedBuild(t *testing.T, controller *Controller, uid types.UID) *builtMonitor {
+	t.Helper()
+
+	built := &builtMonitor{}
+	if !controller.claimSeries("ns", "rmm", uid) || !controller.installBuild("ns", "rmm", uid, built) {
+		t.Fatalf("installing a build for %s", uid)
+	}
+
+	return built
+}
+
+// rmm returns the monitor ns/rmm with the given UID and nothing else.
+func rmm(uid types.UID) *v1alpha1.ResourceMetricsMonitor {
+	return &v1alpha1.ResourceMetricsMonitor{ObjectMeta: metav1.ObjectMeta{Name: "rmm", Namespace: "ns", UID: uid}}
+}
+
+// A build installs only while its monitor owns the series and no build from a newer spec is installed.
+func TestInstallBuild(t *testing.T) {
 	t.Parallel()
 
 	controller := newTestController()
@@ -379,12 +398,16 @@ func TestInstallBuild_afterRecreatedMonitorClaimed(t *testing.T) {
 	controller.claimSeries("ns", "rmm", oldUID)
 	controller.claimSeries("ns", "rmm", newUID)
 
-	if !controller.installBuild(&controller.stores, "ns", "rmm", newUID, builtMonitor{duplicateFamilies: map[string]int{"new": 0}}) {
+	if !controller.installBuild("ns", "rmm", newUID, &builtMonitor{specGeneration: 2, duplicateFamilies: map[string]int{"new": 0}}) {
 		t.Fatal("the owner's build was refused")
 	}
 
-	if controller.installBuild(&controller.stores, "ns", "rmm", oldUID, builtMonitor{duplicateFamilies: map[string]int{"old": 0}}) {
-		t.Error("the replaced monitor's build was installed")
+	if controller.installBuild("ns", "rmm", oldUID, &builtMonitor{duplicateFamilies: map[string]int{"old": 0}}) {
+		t.Error("a build of the monitor the recreated one replaced was installed")
+	}
+
+	if controller.installBuild("ns", "rmm", newUID, &builtMonitor{specGeneration: 1, duplicateFamilies: map[string]int{"older": 0}}) {
+		t.Error("a build from an older spec was installed over a newer one")
 	}
 
 	if _, ok := controller.stores.Load(oldUID); ok {
@@ -392,15 +415,14 @@ func TestInstallBuild_afterRecreatedMonitorClaimed(t *testing.T) {
 	}
 
 	if got := labelValues(t, controller.duplicateFamilies, "family"); !slices.Equal(got, []string{"new"}) {
-		t.Errorf("duplicate_families = %v, want the recreated monitor's", got)
+		t.Errorf("duplicate_families = %v, want the newest build's", got)
 	}
 }
 
-// A cardinality pass records only for the monitor that owns the series, and only for the build it measured.
+// A cardinality pass records only for the monitor that owns the series, and only for the build it measured, even when
+// the newer build is empty too.
 func TestWhileCurrent(t *testing.T) {
 	t.Parallel()
-
-	build := []*StoreType{{Kind: "Pod"}}
 
 	for _, change := range []struct {
 		name  string
@@ -408,14 +430,13 @@ func TestWhileCurrent(t *testing.T) {
 		want  bool
 	}{
 		{name: "current", apply: func(*Controller, types.UID) {}, want: true},
-		{name: "deleted", apply: func(controller *Controller, uid types.UID) {
-			controller.processDelete(&controller.stores, &v1alpha1.ResourceMetricsMonitor{ObjectMeta: metav1.ObjectMeta{Name: "rmm", Namespace: "ns", UID: uid}})
-		}},
-		{name: "recreated", apply: func(controller *Controller, _ types.UID) {
-			controller.claimSeries("ns", "rmm", uuid.NewUUID())
-		}},
+		{name: "deleted", apply: func(controller *Controller, uid types.UID) { controller.processDelete(rmm(uid)) }},
+		{name: "recreated", apply: func(controller *Controller, _ types.UID) { controller.claimSeries("ns", "rmm", uuid.NewUUID()) }},
 		{name: "rebuilt", apply: func(controller *Controller, uid types.UID) {
-			controller.installBuild(&controller.stores, "ns", "rmm", uid, builtMonitor{stores: []*StoreType{{Kind: "Pod"}}})
+			controller.installBuild("ns", "rmm", uid, &builtMonitor{stores: []*StoreType{{Kind: "Pod"}}})
+		}},
+		{name: "rebuilt empty", apply: func(controller *Controller, uid types.UID) {
+			controller.installBuild("ns", "rmm", uid, &builtMonitor{})
 		}},
 	} {
 		t.Run(change.name, func(t *testing.T) {
@@ -423,82 +444,203 @@ func TestWhileCurrent(t *testing.T) {
 
 			controller := newTestController()
 			uid := uuid.NewUUID()
-			controller.claimSeries("ns", "rmm", uid)
-			controller.installBuild(&controller.stores, "ns", "rmm", uid, builtMonitor{stores: build})
+			built := installedBuild(t, controller, uid)
 			change.apply(controller, uid)
 
 			ran := false
-			if got := controller.whileCurrent("ns", "rmm", uid, build, func() { ran = true }); got != change.want || ran != change.want {
+			if got := controller.whileCurrent("ns", "rmm", uid, built, func() { ran = true }); got != change.want || ran != change.want {
 				t.Errorf("whileCurrent = %t (ran %t), want %t", got, ran, change.want)
 			}
 		})
 	}
 }
 
-// The cardinality pass of a monitor replaced under the same name sets none of the new monitor's series and never
-// reaches the API server: rsmClientset is nil, so persisting the status would panic.
-func TestUpdateCardinalityStatus_replacedMonitor(t *testing.T) {
+// A pass that started before a delete records nothing after it, whichever runs first.
+func TestWhileCurrent_racingDelete(t *testing.T) {
 	t.Parallel()
 
-	controller := newTestController()
-	oldUID := uuid.NewUUID()
-	controller.claimSeries("ns", "rmm", oldUID)
-	controller.installBuild(&controller.stores, "ns", "rmm", oldUID, builtMonitor{stores: []*StoreType{}})
-	controller.claimSeries("ns", "rmm", uuid.NewUUID())
+	for range 2000 {
+		controller := newTestController()
+		uid := uuid.NewUUID()
+		built := installedBuild(t, controller, uid)
 
-	deleted := &v1alpha1.ResourceMetricsMonitor{ObjectMeta: metav1.ObjectMeta{Name: "rmm", Namespace: "ns", UID: oldUID}}
-	if err := controller.updateCardinalityStatus(t.Context(), deleted); err != nil {
-		t.Fatalf("updateCardinalityStatus: %v", err)
-	}
+		var workers sync.WaitGroup
 
-	if got := testutil.CollectAndCount(controller.resourceCardinality); got != 0 {
-		t.Errorf("resource_cardinality series = %d, want none from the replaced monitor", got)
+		workers.Go(func() { controller.processDelete(rmm(uid)) })
+		workers.Go(func() {
+			controller.whileCurrent("ns", "rmm", uid, built, func() {
+				runtime.Gosched() // Lets a delete that isn't held off run between the check and the write.
+				controller.resourceCardinality.WithLabelValues("ns", "rmm").Set(1)
+			})
+		})
+		workers.Wait()
+
+		if got := testutil.CollectAndCount(controller.resourceCardinality); got != 0 {
+			t.Fatalf("resource_cardinality series = %d after the delete, want 0", got)
+		}
 	}
 }
 
-// The status of a monitor deleted since its cardinality pass started isn't written onto the monitor recreated under
-// its name.
-func TestPersistCardinalityStatus_recreatedMonitor(t *testing.T) {
+// The cardinality pass of a replaced build sets no series and never reaches the API server: rsmClientset is nil, so
+// persisting the status would panic. That covers a monitor recreated under the same name and an older build of the
+// same monitor whose pass ran after a newer build was installed.
+func TestUpdateCardinalityStatus_replacedBuild(t *testing.T) {
+	t.Parallel()
+
+	for _, replace := range []struct {
+		name  string
+		apply func(controller *Controller, uid types.UID)
+	}{
+		{name: "recreated", apply: func(controller *Controller, _ types.UID) { controller.claimSeries("ns", "rmm", uuid.NewUUID()) }},
+		{name: "rebuilt", apply: func(controller *Controller, uid types.UID) { installedBuild(t, controller, uid) }},
+	} {
+		t.Run(replace.name, func(t *testing.T) {
+			t.Parallel()
+
+			controller := newTestController()
+			uid := uuid.NewUUID()
+			older := installedBuild(t, controller, uid)
+			replace.apply(controller, uid)
+
+			if err := controller.updateCardinalityStatus(t.Context(), rmm(uid), older); err != nil {
+				t.Fatalf("updateCardinalityStatus: %v", err)
+			}
+
+			if got := testutil.CollectAndCount(controller.resourceCardinality); got != 0 {
+				t.Errorf("resource_cardinality series = %d, want none from the replaced build", got)
+			}
+		})
+	}
+}
+
+// A pass persists its status only while its build is installed, and never onto a monitor recreated under the name.
+func TestPersistCardinalityStatus(t *testing.T) {
+	t.Parallel()
+
+	persisted := func(t *testing.T, controller *Controller) *v1alpha1.CardinalityStatus {
+		t.Helper()
+
+		got, err := controller.rsmClientset.ResourceStateMetricsV1alpha1().ResourceMetricsMonitors("ns").Get(t.Context(), "rmm", metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("getting ns/rmm: %v", err)
+		}
+
+		return got.Status.Cardinality
+	}
+
+	t.Run("older build", func(t *testing.T) {
+		t.Parallel()
+
+		controller := newTestController()
+		uid := uuid.NewUUID()
+		controller.rsmClientset = fake.NewSimpleClientset(rmm(uid))
+		older := installedBuild(t, controller, uid)
+		newer := installedBuild(t, controller, uid)
+
+		if err := controller.persistCardinalityStatus(t.Context(), rmm(uid), older, cardinalityAggregation{totalCardinality: 1}); err != nil {
+			t.Fatalf("persisting the older build: %v", err)
+		}
+
+		if status := persisted(t, controller); status != nil {
+			t.Fatalf("status after the older build's pass = %+v, want none", status)
+		}
+
+		if err := controller.persistCardinalityStatus(t.Context(), rmm(uid), newer, cardinalityAggregation{totalCardinality: 2}); err != nil {
+			t.Fatalf("persisting the newer build: %v", err)
+		}
+
+		if status := persisted(t, controller); status == nil || status.Total != 2 {
+			t.Errorf("status after the newer build's pass = %+v, want its total of 2", status)
+		}
+	})
+
+	t.Run("recreated monitor", func(t *testing.T) {
+		t.Parallel()
+
+		controller := newTestController()
+		uid := uuid.NewUUID()
+		controller.rsmClientset = fake.NewSimpleClientset(rmm(uuid.NewUUID()))
+		built := installedBuild(t, controller, uid)
+
+		if err := controller.persistCardinalityStatus(t.Context(), rmm(uid), built, cardinalityAggregation{totalCardinality: 5}); err != nil {
+			t.Fatalf("persistCardinalityStatus: %v", err)
+		}
+
+		if status := persisted(t, controller); status != nil {
+			t.Errorf("recreated monitor's cardinality status = %+v, want none", status)
+		}
+	})
+}
+
+// emitSuccess and emitFailure write nothing onto a monitor recreated under the name.
+func TestEmitStatus_recreatedMonitor(t *testing.T) {
 	t.Parallel()
 
 	controller := newTestController()
-	recreated := podMonitor(uuid.NewUUID())
-	controller.rsmClientset = fake.NewSimpleClientset(recreated)
+	controller.rsmClientset = fake.NewSimpleClientset(rmm(uuid.NewUUID()))
+	deleted := rmm(uuid.NewUUID())
 
-	if err := controller.persistCardinalityStatus(t.Context(), podMonitor(uuid.NewUUID()), cardinalityAggregation{totalCardinality: 5}); err != nil {
-		t.Fatalf("persistCardinalityStatus: %v", err)
+	if _, err := controller.emitSuccess(t.Context(), deleted, metav1.ConditionTrue, "done"); !errors.Is(err, errReplaced) {
+		t.Errorf("emitSuccess returned %v, want errReplaced", err)
 	}
+
+	controller.emitFailure(t.Context(), deleted, "failed")
 
 	got, err := controller.rsmClientset.ResourceStateMetricsV1alpha1().ResourceMetricsMonitors("ns").Get(t.Context(), "rmm", metav1.GetOptions{})
 	if err != nil {
 		t.Fatalf("getting the recreated monitor: %v", err)
 	}
 
-	if got.Status.Cardinality != nil {
-		t.Errorf("recreated monitor's cardinality status = %+v, want none", got.Status.Cardinality)
+	if len(got.Status.Conditions) != 0 {
+		t.Errorf("recreated monitor's conditions = %+v, want none", got.Status.Conditions)
 	}
 }
 
-// An event whose monitor the API server returns with a UID the informer doesn't have is skipped and counted as such.
+// An event for a monitor replaced under the same name is skipped and counted as such: whether the API server already
+// returns the new monitor, or still the event's while the informer has the new one.
 func TestHandleEvent_replacedMonitorIsSkipped(t *testing.T) {
 	t.Parallel()
 
-	stale := podMonitor(uuid.NewUUID())
-	controller := newBuildingController(t, podMonitor(uuid.NewUUID()))
-	controller.rsmClientset = fake.NewSimpleClientset(stale.DeepCopy())
+	for _, replaced := range []struct {
+		name     string
+		informer bool // the informer, not the API server, holds the new monitor
+	}{
+		{name: "in the API server"},
+		{name: "in the informer", informer: true},
+	} {
+		t.Run(replaced.name, func(t *testing.T) {
+			t.Parallel()
 
-	if err := controller.handleEvent(t.Context(), &controller.stores, updateEvent.String(), stale); err != nil {
-		t.Fatalf("handleEvent: %v", err)
-	}
+			stale, current := podMonitor(uuid.NewUUID()), podMonitor(uuid.NewUUID())
+			controller := newBuildingController(t, current)
 
-	for status, want := range map[string]float64{"skipped": 1, "success": 0, "failed": 0} {
-		if got := testutil.ToFloat64(controller.eventsProcessed.WithLabelValues("ns", "rmm", updateEvent.String(), status)); got != want {
-			t.Errorf("events_processed_total{status=%q} = %v, want %v", status, got, want)
-		}
-	}
+			if replaced.informer {
+				controller.rsmClientset = fake.NewSimpleClientset(stale.DeepCopy())
+			}
 
-	if _, ok := controller.stores.Load(stale.GetUID()); ok {
-		t.Error("stores were built for the replaced monitor")
+			if err := controller.handleEvent(t.Context(), updateEvent.String(), stale); err != nil {
+				t.Fatalf("handleEvent: %v", err)
+			}
+
+			for status, want := range map[string]float64{"skipped": 1, "success": 0, "failed": 0} {
+				if got := testutil.ToFloat64(controller.eventsProcessed.WithLabelValues("ns", "rmm", updateEvent.String(), status)); got != want {
+					t.Errorf("events_processed_total{status=%q} = %v, want %v", status, got, want)
+				}
+			}
+
+			if _, ok := controller.stores.Load(stale.GetUID()); ok {
+				t.Error("stores were built for the replaced monitor")
+			}
+
+			got, err := controller.rsmClientset.ResourceStateMetricsV1alpha1().ResourceMetricsMonitors("ns").Get(t.Context(), "rmm", metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("getting ns/rmm: %v", err)
+			}
+
+			if got.GetUID() == current.GetUID() && (len(got.GetLabels()) != 0 || len(got.Status.Conditions) != 0) {
+				t.Errorf("the replaced monitor's event wrote labels %v or conditions %v onto the current monitor", got.GetLabels(), got.Status.Conditions)
+			}
+		})
 	}
 }
 
@@ -586,7 +728,7 @@ func TestSeriesOwnership_deleteRacingRecreatedAdd(t *testing.T) {
 		var workers sync.WaitGroup
 
 		workers.Go(func() {
-			controller.processDelete(&controller.stores, &v1alpha1.ResourceMetricsMonitor{ObjectMeta: metav1.ObjectMeta{Name: "rmm", Namespace: "ns", UID: oldUID}})
+			controller.processDelete(&v1alpha1.ResourceMetricsMonitor{ObjectMeta: metav1.ObjectMeta{Name: "rmm", Namespace: "ns", UID: oldUID}})
 		})
 		workers.Go(func() {
 			controller.claimSeries("ns", "rmm", newUID)
