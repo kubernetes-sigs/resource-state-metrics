@@ -424,19 +424,27 @@ func (c *Controller) syncHandler(ctx context.Context, key string, event string, 
 		return nil
 	}
 
+	// A delete is built from the work item: a lookup by name would find a monitor recreated under the same name since,
+	// and tear that one down instead.
+	if event == deleteEvent.String() {
+		resource := &v1alpha1.ResourceMetricsMonitor{}
+		resource.SetNamespace(namespace)
+		resource.SetName(name)
+		resource.SetUID(uid)
+
+		return c.handleObject(ctx, resource, event)
+	}
+
 	resource, err := c.rsmInformerFactory.ResourceStateMetrics().V1alpha1().ResourceMetricsMonitors().Lister().ResourceMetricsMonitors(namespace).Get(name)
 	if err != nil && !errors.IsNotFound(err) {
 		return fmt.Errorf("error getting ResourceMetricsMonitor %q: %w", klog.KRef(namespace, name), err)
 	}
 
 	if errors.IsNotFound(err) {
-		// The resource is already gone from the API server and the informer
-		// cache by the time delete events are processed, so its identity has
-		// to be reconstructed from what enqueue captured beforehand.
-		resource = &v1alpha1.ResourceMetricsMonitor{}
-		resource.SetNamespace(namespace)
-		resource.SetName(name)
-		resource.SetUID(uid)
+		// An add or update for a monitor that is already gone: its delete event tears it down.
+		logger.V(4).Info("Skipping event for a deleted ResourceMetricsMonitor", "key", key, "event", event)
+
+		return nil
 	}
 
 	return c.handleObject(ctx, resource, event)

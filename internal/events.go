@@ -26,6 +26,7 @@ import (
 
 	"github.com/kubernetes-sigs/resource-state-metrics/internal/version"
 	"github.com/kubernetes-sigs/resource-state-metrics/pkg/apis/resourcestatemetrics/v1alpha1"
+	"github.com/prometheus/client_golang/prometheus"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -214,62 +215,62 @@ func (c *Controller) processAddOrUpdate(ctx context.Context, stores *sync.Map, _
 }
 
 func (c *Controller) processDelete(stores *sync.Map, resource *v1alpha1.ResourceMetricsMonitor) error {
-	namespace, name := resource.GetNamespace(), resource.GetName()
-
-	if storesI, ok := stores.Load(resource.GetUID()); ok {
-		if storesList, ok := storesI.([]*StoreType); ok {
-			c.deleteStoreCardinalityMetrics(namespace, name, storesList)
-		}
-	}
-
 	stores.Delete(resource.GetUID())
-	c.resourcesMonitored.DeleteLabelValues(namespace, name)
-	c.evaluations.forget(namespace, name)
-
-	// Clean up cardinality tracking
 	c.globalCardinalityManager.DeleteResource(resource.GetUID())
-
-	// Clean up cardinality metrics
-	c.resourceCardinality.DeleteLabelValues(namespace, name)
-	c.resourceCardinalityLimit.DeleteLabelValues(namespace, name)
-
-	// Update global cardinality metric
 	c.globalCardinality.Set(float64(c.globalCardinalityManager.GetGlobalTotal()))
 
+	// The per-monitor series are labelled by namespace and name, not by UID. When a monitor recreated under the same
+	// name already replaced this one, they are the new monitor's, so they stay.
+	if c.replacedBy(resource) {
+		return nil
+	}
+
+	c.forgetMonitorSeries(resource.GetNamespace(), resource.GetName())
+
 	return nil
+}
+
+// replacedBy reports whether the informer cache holds a different monitor under the deleted one's namespace and name.
+func (c *Controller) replacedBy(resource *v1alpha1.ResourceMetricsMonitor) bool {
+	if c.rsmInformerFactory == nil {
+		return false
+	}
+
+	current, err := c.rsmInformerFactory.ResourceStateMetrics().V1alpha1().ResourceMetricsMonitors().Lister().
+		ResourceMetricsMonitors(resource.GetNamespace()).Get(resource.GetName())
+
+	return err == nil && current.GetUID() != resource.GetUID()
+}
+
+// forgetMonitorSeries removes every series labelled with a deleted monitor's namespace and name, whatever its other
+// labels, so a store, family or level the monitor no longer reports can't be missed.
+func (c *Controller) forgetMonitorSeries(namespace, name string) {
+	monitor := prometheus.Labels{"namespace": namespace, "name": name}
+
+	for _, vec := range []interface {
+		DeletePartialMatch(labels prometheus.Labels) int
+	}{
+		c.resourcesMonitored,
+		c.resourceCardinality,
+		c.resourceCardinalityLimit,
+		c.storeCardinality,
+		c.storeCardinalityLimit,
+		c.familyCardinality,
+		c.familyCardinalityLimit,
+		c.duplicateStores,
+		c.duplicateFamilies,
+		c.cardinalityExceeded,
+	} {
+		vec.DeletePartialMatch(monitor)
+	}
+
+	c.evaluations.forget(namespace, name)
 }
 
 // deleteStoreCardinalityMetrics removes the per-store and per-family
 // cardinality gauges (and their limits and duplicate counters) for a
 // resource's stores, mirroring the label sets aggregateStoreCardinality and
 // configurer.build populate them with.
-func (c *Controller) deleteStoreCardinalityMetrics(namespace, name string, storesList []*StoreType) {
-	for _, store := range storesList {
-		storeID := store.GetStoreIdentifier()
-		c.storeCardinality.DeleteLabelValues(namespace, name, storeID)
-		c.storeCardinalityLimit.DeleteLabelValues(namespace, name, storeID)
-		c.duplicateStores.DeleteLabelValues(namespace, name, storeID)
-
-		if store.cardinalityTracker == nil {
-			continue
-		}
-
-		// Union cardinalities and thresholds: a family only gets a
-		// cardinality entry once it has generated at least one sample, and
-		// only gets a threshold entry when it has a non-zero CardinalityLimit
-		// (see builder.go), so neither map alone is guaranteed complete.
-		families := store.cardinalityTracker.GetAllFamilyCardinalities()
-		for family := range store.cardinalityTracker.GetAllFamilyThresholds() {
-			families[family] = 0
-		}
-
-		for family := range families {
-			c.familyCardinality.DeleteLabelValues(namespace, name, "", family)
-			c.familyCardinalityLimit.DeleteLabelValues(namespace, name, "", family)
-			c.duplicateFamilies.DeleteLabelValues(namespace, name, family)
-		}
-	}
-}
 
 func (c *Controller) emitSuccess(ctx context.Context, monitor *v1alpha1.ResourceMetricsMonitor, statusBool metav1.ConditionStatus, message string) (*v1alpha1.ResourceMetricsMonitor, error) {
 	kObj := klog.KObj(monitor).String()
