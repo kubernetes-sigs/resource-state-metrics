@@ -181,6 +181,9 @@ type labelSet struct {
 	mapListKey   string
 	// ignoredMapLists lists the map keys of further lists in a label's map value, which are not expanded.
 	ignoredMapLists []string
+	// nonScalar is true once any label's value is a list or a map, even when a later label replaces it or its name is
+	// dropped.
+	nonScalar bool
 	// label counts the labels added so far, and owner records which of them last wrote each key, flat or expanded.
 	label int
 	owner map[string]int
@@ -273,6 +276,7 @@ func (ls *labelSet) addValue(name string, value resolver.Value) {
 	case resolver.KindScalar:
 		ls.add(name, value.Scalar)
 	case resolver.KindList:
+		ls.nonScalar = true
 		// Flatten first: flattenList can itself expand under this key, through a map that holds a list.
 		items, _ := ls.flattenList(name, value.List)
 		ls.preferOwnList(key, items, false)
@@ -285,8 +289,12 @@ func (ls *labelSet) addValue(name string, value resolver.Value) {
 			ls.expand(key, nil)
 		}
 		// A list that is not empty but has no item before its first map or skipped item, such as a list of maps,
-		// adds the labels of its maps and no items, so the object keeps its sample. Only an empty value gives zero.
+		// adds the labels of its maps and no items, so the object keeps its sample. Only an empty value gives zero
+		// samples here. Even so, buildMetricString skips the samples when no label expands and the metric value is a
+		// list of more than one item.
 	case resolver.KindMap:
+		ls.nonScalar = true
+
 		if len(value.Map) == 0 {
 			// Zero samples, replacing what an earlier label put under this key.
 			ls.expand(key, nil)
