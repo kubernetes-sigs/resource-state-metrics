@@ -94,14 +94,18 @@ type metrics struct {
 
 // Controller is the controller implementation for managed resources.
 type Controller struct {
-	kubeclientset            kubernetes.Interface
-	rsmClientset             clientset.Interface
-	dynamicClientset         dynamic.Interface
-	resourceDiscovery        ResourceDiscovery
-	rsmInformerFactory       informers.SharedInformerFactory
-	workqueue                workqueue.TypedRateLimitingInterface[workItem]
-	recorder                 record.EventRecorder
-	stores                   sync.Map
+	kubeclientset      kubernetes.Interface
+	rsmClientset       clientset.Interface
+	dynamicClientset   dynamic.Interface
+	resourceDiscovery  ResourceDiscovery
+	rsmInformerFactory informers.SharedInformerFactory
+	workqueue          workqueue.TypedRateLimitingInterface[workItem]
+	recorder           record.EventRecorder
+	stores             sync.Map
+	// seriesOwners maps a monitor's namespace/name key to the UID whose series carry them. The series are labelled by
+	// name, so a monitor recreated under the same name shares them with the deleted one; the owner says whether the
+	// delete or the new monitor's add removes the old ones, whichever runs first, and even if the add fails.
+	seriesOwners             sync.Map
 	options                  *options.Options
 	globalCardinalityManager *GlobalCardinalityManager
 
@@ -341,6 +345,15 @@ func (c *Controller) updateHandler(logger klog.Logger) func(interface{}, interfa
 			return
 		}
 
+		// A relist after a watch gap reports a monitor deleted and recreated under the same name as an update. Queue the
+		// delete and the add it stands for, so the old UID's stores go and the new monitor is built whatever its spec.
+		if oldResource.GetUID() != newResource.GetUID() {
+			c.enqueue(oldI, deleteEvent)
+			c.enqueue(newI, addEvent)
+
+			return
+		}
+
 		if oldResource.ResourceVersion == newResource.ResourceVersion || reflect.DeepEqual(oldResource.Spec, newResource.Spec) {
 			logger.V(10).Info("Skipping event", "[-old +new]", cmp.Diff(oldResource, newResource))
 
@@ -378,7 +391,7 @@ func (c *Controller) enqueue(obj interface{}, event eventType) {
 	}
 
 	// Only a delete carries the UID. An add or update looks the monitor up when it runs, so leaving the UID out keeps
-	// one queued item per key and event, which also stops two workers rebuilding the same monitor at once.
+	// one queued item per key and event, however many UIDs the name had.
 	item := workItem{key: key, event: event.String()}
 	if event == deleteEvent {
 		item.uid = object.GetUID()

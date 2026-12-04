@@ -133,11 +133,10 @@ func (c *Controller) processEvent(ctx context.Context, stores *sync.Map, event s
 }
 
 func (c *Controller) processAddOrUpdate(ctx context.Context, stores *sync.Map, _ string, resource *v1alpha1.ResourceMetricsMonitor, emitDone <-chan struct{}) error {
-	stores.Delete(resource.GetUID())
-	// The build sets the gauges again for the stores and families the spec has now. Clearing them first drops those of
-	// stores and families removed from the spec, and of a deleted monitor with the same name whose delete left them to
-	// this one.
-	c.forgetMonitorGauges(resource.GetNamespace(), resource.GetName())
+	namespace, name, uid := resource.GetNamespace(), resource.GetName(), resource.GetUID()
+
+	previous, _ := stores.LoadAndDelete(uid)
+	c.claimSeries(namespace, name, uid)
 
 	configurerInstance := newConfigurer(
 		c.dynamicClientset,
@@ -155,7 +154,10 @@ func (c *Controller) processAddOrUpdate(ctx context.Context, stores *sync.Map, _
 	)
 
 	configurerInstance.build(ctx, stores)
-	c.resourcesMonitored.WithLabelValues(resource.GetNamespace(), resource.GetName()).Set(1)
+	c.resourcesMonitored.WithLabelValues(namespace, name).Set(1)
+
+	current, _ := stores.Load(uid)
+	c.forgetRemovedGauges(namespace, name, previous, current)
 
 	// The goroutine waits for all store reflectors to complete their initial list (synced)
 	// so that cardinality is calculated with complete data rather than partial results.
@@ -210,13 +212,7 @@ func (c *Controller) processDelete(stores *sync.Map, resource *v1alpha1.Resource
 	c.globalCardinalityManager.DeleteResource(resource.GetUID())
 	c.globalCardinality.Set(float64(c.globalCardinalityManager.GetGlobalTotal()))
 
-	// The per-monitor series are labelled by namespace and name, not by UID. When a monitor recreated under the same
-	// name already replaced this one, they are the new monitor's, so they stay.
-	if c.replacedBy(resource) {
-		return
-	}
-
-	c.forgetMonitorSeries(resource.GetNamespace(), resource.GetName())
+	c.releaseSeries(resource.GetNamespace(), resource.GetName(), resource.GetUID())
 }
 
 // monitorLister reads ResourceMetricsMonitors from the informer cache.
@@ -224,31 +220,31 @@ func (c *Controller) monitorLister() listers.ResourceMetricsMonitorLister {
 	return c.rsmInformerFactory.ResourceStateMetrics().V1alpha1().ResourceMetricsMonitors().Lister()
 }
 
-// replacedBy reports whether the informer cache holds a different monitor under the deleted one's namespace and name.
-func (c *Controller) replacedBy(resource *v1alpha1.ResourceMetricsMonitor) bool {
-	if c.rsmInformerFactory == nil {
-		return false
+// claimSeries makes uid the owner of the monitor's series. If a deleted monitor of the same name still owns them, its
+// series are removed first, counters included, so the new monitor starts clean.
+func (c *Controller) claimSeries(namespace, name string, uid types.UID) {
+	previous, owned := c.seriesOwners.Swap(namespace+"/"+name, uid)
+	if owned && previous != uid {
+		c.forgetMonitorSeries(namespace, name)
 	}
-
-	current, err := c.monitorLister().ResourceMetricsMonitors(resource.GetNamespace()).Get(resource.GetName())
-
-	return err == nil && current.GetUID() != resource.GetUID()
 }
 
-// forgetMonitorSeries removes every series labelled with a deleted monitor's namespace and name, whatever its other
-// labels, so a store, family or level the monitor no longer reports can't be missed.
+// releaseSeries removes a deleted monitor's series, unless a monitor recreated under the same name has claimed them.
+func (c *Controller) releaseSeries(namespace, name string, uid types.UID) {
+	if c.seriesOwners.CompareAndDelete(namespace+"/"+name, uid) {
+		c.forgetMonitorSeries(namespace, name)
+	}
+}
+
+// forgetMonitorSeries removes every series labelled with a monitor's namespace and name, whatever its other labels,
+// so a store, family or level the monitor no longer reports can't be missed. events_processed_total stays: it counts
+// what happened to the monitor, its delete included.
 func (c *Controller) forgetMonitorSeries(namespace, name string) {
-	c.forgetMonitorGauges(namespace, name)
-	c.cardinalityExceeded.DeletePartialMatch(prometheus.Labels{"namespace": namespace, "name": name})
-	c.evaluations.forget(namespace, name)
-}
-
-// forgetMonitorGauges removes the gauges that describe a monitor's current state. Its counters stay, so an update
-// doesn't reset them.
-func (c *Controller) forgetMonitorGauges(namespace, name string) {
 	monitor := prometheus.Labels{"namespace": namespace, "name": name}
 
-	for _, vec := range []*prometheus.GaugeVec{
+	for _, vec := range []interface {
+		DeletePartialMatch(labels prometheus.Labels) int
+	}{
 		c.resourcesMonitored,
 		c.resourceCardinality,
 		c.resourceCardinalityLimit,
@@ -258,9 +254,63 @@ func (c *Controller) forgetMonitorGauges(namespace, name string) {
 		c.familyCardinalityLimit,
 		c.duplicateStores,
 		c.duplicateFamilies,
+		c.cardinalityExceeded,
 	} {
 		vec.DeletePartialMatch(monitor)
 	}
+
+	c.evaluations.forget(namespace, name)
+}
+
+// forgetRemovedGauges removes the gauges of the stores and families a monitor's previous build had and its current one
+// doesn't. The other gauges stay, so an update doesn't drop them from /metrics until the new stores report again.
+// Counters stay too, so an update doesn't reset them.
+func (c *Controller) forgetRemovedGauges(namespace, name string, previous, current any) {
+	storesBefore, familiesBefore := storesAndFamilies(previous)
+	storesNow, familiesNow := storesAndFamilies(current)
+
+	for store := range storesBefore {
+		if _, kept := storesNow[store]; kept {
+			continue
+		}
+
+		labels := prometheus.Labels{"namespace": namespace, "name": name, "store": store}
+		c.storeCardinality.DeletePartialMatch(labels)
+		c.storeCardinalityLimit.DeletePartialMatch(labels)
+		c.duplicateStores.DeletePartialMatch(labels)
+	}
+
+	for family := range familiesBefore {
+		if _, kept := familiesNow[family]; kept {
+			continue
+		}
+
+		labels := prometheus.Labels{"namespace": namespace, "name": name, "family": family}
+		c.familyCardinality.DeletePartialMatch(labels)
+		c.familyCardinalityLimit.DeletePartialMatch(labels)
+		c.duplicateFamilies.DeletePartialMatch(labels)
+	}
+}
+
+// storesAndFamilies returns the store identifiers and family names of a monitor's built stores, as the store and
+// family labels of its gauges carry them.
+func storesAndFamilies(built any) (map[string]struct{}, map[string]struct{}) {
+	storeIDs, families := map[string]struct{}{}, map[string]struct{}{}
+
+	builtStores, _ := built.([]*StoreType)
+	for _, store := range builtStores {
+		if store == nil {
+			continue
+		}
+
+		storeIDs[store.GetStoreIdentifier()] = struct{}{}
+
+		for _, family := range store.Families {
+			families[family.Name] = struct{}{}
+		}
+	}
+
+	return storeIDs, families
 }
 
 func (c *Controller) emitSuccess(ctx context.Context, monitor *v1alpha1.ResourceMetricsMonitor, statusBool metav1.ConditionStatus, message string) (*v1alpha1.ResourceMetricsMonitor, error) {
