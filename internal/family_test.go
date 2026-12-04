@@ -928,7 +928,8 @@ func Test_labelSet_laterLabelReplacesEarlier(t *testing.T) {
 }
 
 // Label names that would make Prometheus reject the scrape must never reach the output, and a label that does not
-// compile must only drop that label, as on main.
+// compile must only drop that label, as on main. The later cases check how list and map labels pair with the metric
+// value, and when a metric writes no samples.
 func TestFamilyType_buildMetricStringLabelNames(t *testing.T) {
 	t.Parallel()
 
@@ -1013,6 +1014,37 @@ func TestFamilyType_buildMetricStringLabelNames(t *testing.T) {
 			labels: []v1alpha1.Label{{Name: "c", Value: "o.spec.containers"}},
 			value:  "1",
 			want:   `kube_customresource_f{cname="sidecar",c="--b",` + auto + "} 1.000000\n",
+		},
+		{
+			// Every sample would have Synced's labels. Before #160 this also gave no samples.
+			name:   "a list of maps label with no lists inside gives no samples for a list metric value",
+			labels: []v1alpha1.Label{{Name: "c", Value: "o.status.conditions"}},
+			value:  "o.status.conditions.map(x, x.status == 'True' ? 1 : 0)",
+		},
+		{
+			name:   "a map label with no lists inside gives no samples for a list metric value",
+			labels: []v1alpha1.Label{{Name: "_", Value: "o.metadata.labels"}},
+			value:  "o.spec.values",
+		},
+		{
+			name:   "a scalar label next to a map label gives no samples for a list metric value",
+			labels: []v1alpha1.Label{{Name: "_", Value: "o.metadata.labels"}, {Name: "n", Value: "o.metadata.name"}},
+			value:  "o.spec.values",
+		},
+		{
+			name:   "a list of maps label keeps its sample for a one item metric value",
+			labels: []v1alpha1.Label{{Name: "c", Value: "o.status.conditions"}},
+			value:  "o.spec.values.filter(v, v == 2)",
+			want:   `kube_customresource_f{creason="Err",cstatus="False",ctype="Synced",` + auto + "} 2.000000\n",
+		},
+		{
+			// Before #160 this also wrote one sample per item, and that output is kept.
+			name:   "a scalar label alone keeps one sample per item of a list metric value",
+			labels: []v1alpha1.Label{{Name: "n", Value: "o.metadata.name"}},
+			value:  "o.spec.values",
+			want: `kube_customresource_f{n="p",` + auto + "} 1.000000\n" +
+				`kube_customresource_f{n="p",` + auto + "} 2.000000\n" +
+				`kube_customresource_f{n="p",` + auto + "} 3.000000\n",
 		},
 	}
 
