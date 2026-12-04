@@ -24,7 +24,7 @@
               (
                 sum by (%(clusterLabel)s) (rate(resource_state_metrics_events_processed_total{%(resourceStateMetricsSelector)s, status="failed"}[5m]))
                 /
-                sum by (%(clusterLabel)s) (rate(resource_state_metrics_events_processed_total{%(resourceStateMetricsSelector)s}[5m]))
+                sum by (%(clusterLabel)s) (rate(resource_state_metrics_events_processed_total{%(resourceStateMetricsSelector)s, status!="skipped"}[5m]))
               ) > 0.1
             ||| % $._config,
             'for': '15m',
@@ -102,7 +102,7 @@
               (
                 sum by (%(clusterLabel)s, namespace, name) (rate(resource_state_metrics_events_processed_total{%(resourceStateMetricsSelector)s, status="failed"}[15m]))
                 /
-                sum by (%(clusterLabel)s, namespace, name) (rate(resource_state_metrics_events_processed_total{%(resourceStateMetricsSelector)s}[15m]))
+                sum by (%(clusterLabel)s, namespace, name) (rate(resource_state_metrics_events_processed_total{%(resourceStateMetricsSelector)s, status!="skipped"}[15m]))
               ) > 0.5
             ||| % $._config,
             'for': '30m',
