@@ -39,6 +39,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/uuid"
+	"k8s.io/apimachinery/pkg/util/wait"
 )
 
 // TestResourceMetricsMonitorDeletion verifies that deleting an RMM removes
@@ -47,7 +48,7 @@ import (
 func TestResourceMetricsMonitorDeletion(t *testing.T) {
 	t.Parallel()
 
-	ctx := context.Background()
+	ctx := t.Context()
 
 	const (
 		namespace  = "default"
@@ -130,17 +131,7 @@ func TestResourceMetricsMonitorDeletion(t *testing.T) {
 		t.Fatalf("Failed to start controller: %v", err)
 	}
 
-	// Wait for the controller to process the RMM and populate the store.
-	time.Sleep(5 * framework.LongTimeInterval)
-
-	metricsOutput, err := f.FetchMainMetrics(ctx)
-	if err != nil {
-		t.Fatalf("Failed to fetch main metrics: %v", err)
-	}
-
-	if !strings.Contains(metricsOutput, familyName) {
-		t.Fatalf("Expected metric family %q to be present before deletion, got:\n%s", familyName, metricsOutput)
-	}
+	waitForMetrics(ctx, t, f.FetchMainMetrics, familyName, true)
 
 	// Anchored on the metric name so it can't accidentally match an unrelated
 	// series that happens to share the same namespace/name label values (e.g.
@@ -148,62 +139,36 @@ func TestResourceMetricsMonitorDeletion(t *testing.T) {
 	// to persist after deletion).
 	resourcesMonitoredSeries := fmt.Sprintf("resource_state_metrics_resources_monitored_info{name=%q,namespace=%q}", name, namespace)
 
-	telemetryBefore, err := f.FetchTelemetryMetrics(ctx)
-	if err != nil {
-		t.Fatalf("Failed to fetch telemetry metrics: %v", err)
-	}
+	waitForMetrics(ctx, t, f.FetchTelemetryMetrics, resourcesMonitoredSeries, true)
 
-	if !strings.Contains(telemetryBefore, resourcesMonitoredSeries) {
-		t.Fatalf("Expected resources_monitored_info to reference the RMM before deletion, got:\n%s", telemetryBefore)
-	}
-
+	// Through the RSM client, not f.DeleteRMM, which deletes through the dynamic client the RSM informer doesn't watch.
 	if err := f.RSMClient.ResourceStateMetricsV1alpha1().ResourceMetricsMonitors(namespace).
 		Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
 		t.Fatalf("Failed to delete RMM: %v", err)
 	}
 
-	waitUntilMainMetricsExclude(ctx, t, f, familyName)
-
-	telemetryAfter, err := f.FetchTelemetryMetrics(ctx)
-	if err != nil {
-		t.Fatalf("Failed to fetch telemetry metrics: %v", err)
-	}
-
-	if strings.Contains(telemetryAfter, resourcesMonitoredSeries) {
-		t.Fatalf("Expected resources_monitored_info to no longer reference the deleted RMM, got:\n%s", telemetryAfter)
-	}
+	waitForMetrics(ctx, t, f.FetchMainMetrics, familyName, false)
+	waitForMetrics(ctx, t, f.FetchTelemetryMetrics, resourcesMonitoredSeries, false)
 }
 
-// waitUntilMainMetricsExclude polls the main metrics endpoint until it no
-// longer contains needle, or fails the test on timeout.
-func waitUntilMainMetricsExclude(ctx context.Context, t *testing.T, f *framework.Framework, needle string) {
+// waitForMetrics polls a metrics endpoint until it contains needle, or no longer does when present is false, and fails
+// the test on timeout.
+func waitForMetrics(ctx context.Context, t *testing.T, fetch func(context.Context) (string, error), needle string, present bool) {
 	t.Helper()
-
-	pollCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-
-	ticker := time.NewTicker(framework.ShortTimeInterval)
-	defer ticker.Stop()
 
 	var lastOutput string
 
-	for {
-		select {
-		case <-pollCtx.Done():
-			t.Fatalf("Timed out waiting for %q to disappear from main metrics. Last output:\n%s", needle, lastOutput)
-
-			return
-		case <-ticker.C:
-			output, err := f.FetchMainMetrics(ctx)
-			if err != nil {
-				t.Fatalf("Failed to fetch main metrics: %v", err)
-			}
-
-			lastOutput = output
-
-			if !strings.Contains(output, needle) {
-				return
-			}
+	err := wait.PollUntilContextTimeout(ctx, framework.ShortTimeInterval, 10*time.Second, true, func(ctx context.Context) (bool, error) {
+		output, err := fetch(ctx)
+		if err != nil {
+			return false, err
 		}
+
+		lastOutput = output
+
+		return strings.Contains(output, needle) == present, nil
+	})
+	if err != nil {
+		t.Fatalf("Waiting for %q to be present=%t in metrics: %v. Last output:\n%s", needle, present, err, lastOutput)
 	}
 }
