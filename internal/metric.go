@@ -42,6 +42,11 @@ func appendAutoLabels(keys, values []string, g, v, k, ns, name string) ([]string
 	return keys, values
 }
 
+// valueEscaper escapes a label value or HELP text: a backslash, a newline and a double quote, as OpenMetrics, which the
+// server prefers, requires. The Prometheus text format needs only the first two; its parsers differ on a HELP \",
+// which expfmt reads back as a double quote and Prometheus's own scrape parser keeps as written.
+var valueEscaper = strings.NewReplacer("\\", `\\`, "\n", `\n`, `"`, `\"`)
+
 func writeLabels(writer *strings.Builder, keys, values []string) error {
 	if len(keys) == 0 {
 		return nil
@@ -53,7 +58,7 @@ func writeLabels(writer *strings.Builder, keys, values []string) error {
 		writer.WriteString(keys[i])
 		writer.WriteString("=\"")
 
-		n, err := strings.NewReplacer("\\", `\\`, "\n", `\n`, "\"", `\"`).WriteString(writer, values[i])
+		n, err := valueEscaper.WriteString(writer, values[i])
 		if err != nil {
 			return fmt.Errorf("error writing metric after %d bytes: %w", n, err)
 		}

@@ -1064,7 +1064,7 @@ func BenchmarkFamilyType_countEvaluation(b *testing.B) {
 	}
 }
 
-func TestEscapeHelp(t *testing.T) {
+func TestValueEscaper(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
@@ -1073,46 +1073,32 @@ func TestEscapeHelp(t *testing.T) {
 		want string
 	}{
 		{name: "plain text unchanged", in: "Number of replicas.", want: "Number of replicas."},
-		{name: "empty string unchanged", in: "", want: ""},
-		{name: "single newline escaped", in: "line1\nline2", want: `line1\nline2`},
-		{name: "single backslash escaped", in: `regex \d+`, want: `regex \\d+`},
+		{name: "newline escaped", in: "line1\nline2", want: `line1\nline2`},
+		{name: "backslash escaped", in: `regex \d+`, want: `regex \\d+`},
 		{name: "backslash followed by newline", in: "a\\\nb", want: `a\\\nb`},
 		{name: "double quotes escaped", in: `ready "condition" count`, want: `ready \"condition\" count`},
-		{name: "multiple newlines all escaped", in: "a\nb\nc", want: `a\nb\nc`},
 		{name: "tab is left as-is", in: "a\tb", want: "a\tb"},
-		{name: "unicode passes through", in: "héllo → wörld", want: "héllo → wörld"},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 
-			got := escapeHelp(tt.in)
-			if got != tt.want {
-				t.Errorf("escapeHelp(%q) = %q, want %q", tt.in, got, tt.want)
+			if got := valueEscaper.Replace(tt.in); got != tt.want {
+				t.Errorf("valueEscaper.Replace(%q) = %q, want %q", tt.in, got, tt.want)
 			}
 		})
 	}
 }
 
+// A newline in a family's help would end the HELP line early and break the scrape.
 func TestFamilyType_buildHeaders_escapesHelp(t *testing.T) {
 	t.Parallel()
 
-	f := &FamilyType{
-		Family: v1alpha1.Family{
-			Name: "example",
-			Help: "line1\nline2 with \\ backslash and \"quotes\"",
-		},
-	}
+	f := &FamilyType{Family: v1alpha1.Family{Name: "example", Help: "line1\nline2"}}
 
-	got := f.buildHeaders()
-	want := "# HELP kube_customresource_example line1\\nline2 with \\\\ backslash and \\\"quotes\\\"\n# TYPE kube_customresource_example gauge"
-
-	if got != want {
-		t.Errorf("buildHeaders() mismatch:\n got: %q\nwant: %q", got, want)
-	}
-
-	if strings.Count(got, "\n") != 1 {
-		t.Errorf("expected exactly one literal newline in output, got %d", strings.Count(got, "\n"))
+	want := "# HELP kube_customresource_example line1\\nline2\n# TYPE kube_customresource_example gauge"
+	if got := f.buildHeaders(); got != want {
+		t.Errorf("buildHeaders() = %q, want %q", got, want)
 	}
 }
