@@ -17,16 +17,23 @@ limitations under the License.
 package internal
 
 import (
+	"errors"
 	"reflect"
 	"sync"
 	"testing"
 
 	"github.com/kubernetes-sigs/resource-state-metrics/pkg/apis/resourcestatemetrics/v1alpha1"
+	"github.com/kubernetes-sigs/resource-state-metrics/pkg/generated/clientset/versioned/fake"
+	informers "github.com/kubernetes-sigs/resource-state-metrics/pkg/generated/informers/externalversions"
+	"github.com/kubernetes-sigs/resource-state-metrics/pkg/options"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/uuid"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/workqueue"
 	"k8s.io/klog/v2"
@@ -51,6 +58,7 @@ func newTestController() *Controller {
 			cardinalityExceeded:      prometheus.NewCounterVec(prometheus.CounterOpts{Name: "cardinality_exceeded_total", Help: "test"}, []string{"namespace", "name", "level", "entity"}),
 			evaluations:              newEvaluationCounters(prometheus.NewRegistry(), ""),
 			globalCardinality:        prometheus.NewGauge(prometheus.GaugeOpts{Name: "global_cardinality", Help: "test"}),
+			globalCardinalityLimit:   prometheus.NewGauge(prometheus.GaugeOpts{Name: "global_cardinality_limit", Help: "test"}),
 		},
 	}
 }
@@ -97,6 +105,7 @@ func TestProcessDelete_removesEveryMonitorSeries(t *testing.T) {
 		// A family that never produced a sample has no cardinality tracker entry but still has this series.
 		controller.duplicateFamilies.WithLabelValues("ns", name, "quiet").Set(0)
 		controller.cardinalityExceeded.WithLabelValues("ns", name, "family", "f").Inc()
+		controller.evaluations.evaluations.WithLabelValues("ns", name, "f", string(v1alpha1.ResolverTypeCEL)).Inc()
 	}
 
 	resource := &v1alpha1.ResourceMetricsMonitor{ObjectMeta: metav1.ObjectMeta{Name: "gone", Namespace: "ns", UID: uuid.NewUUID()}}
@@ -108,11 +117,20 @@ func TestProcessDelete_removesEveryMonitorSeries(t *testing.T) {
 	for _, collector := range []prometheus.Collector{
 		controller.resourcesMonitored, controller.resourceCardinality, controller.resourceCardinalityLimit, controller.storeCardinality,
 		controller.storeCardinalityLimit, controller.familyCardinality, controller.familyCardinalityLimit, controller.duplicateStores,
-		controller.duplicateFamilies, controller.cardinalityExceeded,
+		controller.duplicateFamilies, controller.cardinalityExceeded, controller.evaluations.evaluations,
 	} {
 		if got := testutil.CollectAndCount(collector); got != 1 {
 			t.Errorf("%d series left in a vec after the delete, want only the kept monitor's", got)
 		}
+	}
+
+	if testutil.ToFloat64(controller.resourcesMonitored.WithLabelValues("ns", "kept")) != 1 ||
+		testutil.ToFloat64(controller.cardinalityExceeded.WithLabelValues("ns", "kept", "family", "f")) != 1 {
+		t.Error("the kept monitor's series were removed")
+	}
+
+	if _, owned := controller.seriesOwners["ns/gone"]; owned {
+		t.Error("the deleted monitor still owns its series")
 	}
 }
 
@@ -186,64 +204,94 @@ func TestSyncHandler_deleteAfterRecreate(t *testing.T) {
 	}
 }
 
-// An update removes the gauges of the stores and families it dropped and keeps the others, so they never go missing.
-func TestForgetRemovedGauges(t *testing.T) {
-	t.Parallel()
+// noWildcards is a ResourceDiscovery for stores without wildcards.
+type noWildcards struct{}
+
+func (noWildcards) ExpandWildcards(store *v1alpha1.Store) ([]v1alpha1.Store, error) {
+	return []v1alpha1.Store{*store}, nil
+}
+
+// newBuildingController returns a test controller that can build stores, with monitors in its informer cache.
+func newBuildingController(t *testing.T, monitors ...*v1alpha1.ResourceMetricsMonitor) *Controller {
+	t.Helper()
 
 	controller := newTestController()
-	store := func(kind string, families ...string) *StoreType {
-		built := &StoreType{Version: "v1", Kind: kind}
-		for _, family := range families {
-			built.Families = append(built.Families, &FamilyType{Family: v1alpha1.Family{Name: family}})
-		}
+	pods := schema.GroupVersionResource{Version: "v1", Resource: "pods"}
+	controller.dynamicClientset = dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{pods: "PodList"})
+	controller.resourceDiscovery = noWildcards{}
+	controller.rsmClientset = fake.NewSimpleClientset()
 
-		return built
+	celCostLimit, celTimeout, cardinalityDefault, warningRatio, starlarkTimeout, starlarkMaxSteps := uint64(1_000_000), 1, int64(0), 0.8, 1, 1000
+	controller.options = &options.Options{
+		CELCostLimit: &celCostLimit, CELTimeout: &celTimeout, ResourceCardinalityDefault: &cardinalityDefault,
+		CardinalityWarningRatio: &warningRatio, StarlarkTimeout: &starlarkTimeout, StarlarkMaxSteps: &starlarkMaxSteps,
 	}
 
-	for _, name := range []string{"rmm", "other"} {
-		for _, storeID := range []string{"/v1/Pod", "/v1/Node"} {
-			controller.storeCardinality.WithLabelValues("ns", name, storeID).Set(1)
-			controller.storeCardinalityLimit.WithLabelValues("ns", name, storeID).Set(1)
-			controller.duplicateStores.WithLabelValues("ns", name, storeID).Set(0)
-		}
-
-		for _, family := range []string{"kept", "dropped", "node"} {
-			controller.familyCardinality.WithLabelValues("ns", name, "", family).Set(1)
-			controller.familyCardinalityLimit.WithLabelValues("ns", name, "", family).Set(1)
-			controller.duplicateFamilies.WithLabelValues("ns", name, family).Set(0)
+	factory := informers.NewSharedInformerFactory(fake.NewSimpleClientset(), 0)
+	for _, monitor := range monitors {
+		if err := factory.ResourceStateMetrics().V1alpha1().ResourceMetricsMonitors().Informer().GetIndexer().Add(monitor); err != nil {
+			t.Fatalf("adding %s to the informer cache: %v", monitor.GetName(), err)
 		}
 	}
 
-	controller.cardinalityExceeded.WithLabelValues("ns", "rmm", "family", "dropped").Inc()
+	controller.rsmInformerFactory = factory
 
-	controller.forgetRemovedGauges("ns", "rmm",
-		[]*StoreType{store("Pod", "kept", "dropped"), store("Node", "node")},
-		[]*StoreType{store("Pod", "kept")})
+	return controller
+}
 
-	for _, tc := range []struct {
-		vec  *prometheus.GaugeVec
-		want int
-	}{
-		// The other monitor's two stores or three families, and the updated monitor's kept ones.
-		{controller.storeCardinality, 3},
-		{controller.storeCardinalityLimit, 3},
-		{controller.duplicateStores, 3},
-		{controller.familyCardinality, 4},
-		{controller.familyCardinalityLimit, 4},
-		{controller.duplicateFamilies, 4},
-	} {
-		if got := testutil.CollectAndCount(tc.vec); got != tc.want {
-			t.Errorf("%d series left in a vec, want %d", got, tc.want)
-		}
+// podMonitor returns a monitor ns/rmm with one Pod store holding the given families.
+func podMonitor(uid types.UID, families ...string) *v1alpha1.ResourceMetricsMonitor {
+	store := v1alpha1.Store{Version: "v1", Kind: "Pod", Resource: "pods", Resolver: v1alpha1.ResolverTypeUnstructured}
+	for _, family := range families {
+		store.Families = append(store.Families, v1alpha1.Family{Name: family, Help: "h", Metrics: []v1alpha1.Metric{{Value: "1"}}})
 	}
 
-	if testutil.ToFloat64(controller.storeCardinality.WithLabelValues("ns", "rmm", "/v1/Pod")) != 1 ||
-		testutil.ToFloat64(controller.familyCardinality.WithLabelValues("ns", "rmm", "", "kept")) != 1 {
-		t.Error("the kept store's or family's gauge was reset")
+	return &v1alpha1.ResourceMetricsMonitor{
+		ObjectMeta: metav1.ObjectMeta{Name: "rmm", Namespace: "ns", UID: uid},
+		Spec:       v1alpha1.ResourceMetricsMonitorSpec{Configuration: v1alpha1.Configuration{Stores: []v1alpha1.Store{store}}},
+	}
+}
+
+// An update drops the gauges of a family removed from the spec, and an add for a UID the informer no longer has under
+// that name builds nothing and leaves the current monitor's series alone.
+func TestProcessAddOrUpdate(t *testing.T) {
+	t.Parallel()
+
+	uid, replacedUID := uuid.NewUUID(), uuid.NewUUID()
+	controller := newBuildingController(t, podMonitor(uid))
+	emitted := make(chan struct{})
+	close(emitted)
+
+	process := func(monitor *v1alpha1.ResourceMetricsMonitor) error {
+		return controller.processAddOrUpdate(t.Context(), &controller.stores, addEvent.String(), monitor, emitted)
 	}
 
-	if got := testutil.CollectAndCount(controller.cardinalityExceeded); got != 1 {
-		t.Errorf("cardinality_exceeded_total series = %d, want the counter kept across an update", got)
+	if err := process(podMonitor(uid, "kept", "dropped")); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+
+	if got := testutil.CollectAndCount(controller.duplicateFamilies); got != 2 {
+		t.Fatalf("duplicate_families series after the add = %d, want 2", got)
+	}
+
+	if err := process(podMonitor(uid, "kept")); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+
+	if got := testutil.CollectAndCount(controller.duplicateFamilies); got != 1 {
+		t.Errorf("duplicate_families series after the update = %d, want only the kept family's", got)
+	}
+
+	if err := process(podMonitor(replacedUID, "other")); !errors.Is(err, errReplaced) {
+		t.Errorf("add for a replaced UID returned %v, want errReplaced", err)
+	}
+
+	if _, ok := controller.stores.Load(replacedUID); ok {
+		t.Error("stores were built for a UID the informer doesn't have")
+	}
+
+	if testutil.CollectAndCount(controller.duplicateFamilies) != 1 || testutil.CollectAndCount(controller.resourcesMonitored) != 1 {
+		t.Error("the add for a replaced UID changed the current monitor's series")
 	}
 }
 
@@ -325,18 +373,29 @@ func TestSeriesOwnership_deleteRacingRecreatedAdd(t *testing.T) {
 		controller := newTestController()
 		oldUID, newUID := uuid.NewUUID(), uuid.NewUUID()
 		controller.claimSeries("ns", "rmm", oldUID)
+		controller.familyCardinality.WithLabelValues("ns", "rmm", "", "old").Set(1)
+		controller.cardinalityExceeded.WithLabelValues("ns", "rmm", "family", "old").Inc()
 
 		var workers sync.WaitGroup
 
 		workers.Go(func() { controller.releaseSeries("ns", "rmm", oldUID) })
 		workers.Go(func() {
 			controller.claimSeries("ns", "rmm", newUID)
-			controller.resourcesMonitored.WithLabelValues("ns", "rmm").Set(1)
+			controller.familyCardinality.WithLabelValues("ns", "rmm", "", "new").Set(1)
 		})
 		workers.Wait()
 
-		if got := testutil.CollectAndCount(controller.resourcesMonitored); got != 1 {
-			t.Fatalf("resources_monitored_info series = %d after the recreated monitor's add, want 1", got)
+		if got := testutil.CollectAndCount(controller.familyCardinality); got != 1 ||
+			testutil.ToFloat64(controller.familyCardinality.WithLabelValues("ns", "rmm", "", "new")) != 1 {
+			t.Fatalf("family_cardinality series = %d, want only the recreated monitor's", got)
+		}
+
+		if got := testutil.CollectAndCount(controller.cardinalityExceeded); got != 0 {
+			t.Fatalf("cardinality_exceeded_total series = %d, want the deleted monitor's removed", got)
+		}
+
+		if owner := controller.seriesOwners["ns/rmm"]; owner != newUID {
+			t.Fatalf("series owner = %q, want the recreated monitor %q", owner, newUID)
 		}
 	}
 }
