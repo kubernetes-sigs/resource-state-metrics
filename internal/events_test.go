@@ -22,7 +22,10 @@ import (
 	"testing"
 
 	"github.com/kubernetes-sigs/resource-state-metrics/pkg/apis/resourcestatemetrics/v1alpha1"
+	"github.com/kubernetes-sigs/resource-state-metrics/pkg/generated/clientset/versioned/fake"
+	informers "github.com/kubernetes-sigs/resource-state-metrics/pkg/generated/informers/externalversions"
 	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/testutil"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/uuid"
 )
@@ -45,6 +48,8 @@ func newTestController() *Controller {
 			familyCardinalityLimit:   prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "family_cardinality_limit", Help: "test"}, []string{"namespace", "name", "store", "family"}),
 			duplicateStores:          prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "duplicate_stores", Help: "test"}, []string{"namespace", "name", "store"}),
 			duplicateFamilies:        prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "duplicate_families", Help: "test"}, []string{"namespace", "name", "family"}),
+			cardinalityExceeded:      prometheus.NewCounterVec(prometheus.CounterOpts{Name: "cardinality_exceeded_total", Help: "test"}, []string{"namespace", "name", "level", "entity"}),
+			evaluations:              newEvaluationCounters(prometheus.NewRegistry(), ""),
 			globalCardinality:        prometheus.NewGauge(prometheus.GaugeOpts{Name: "global_cardinality", Help: "test"}),
 		},
 	}
@@ -81,5 +86,81 @@ func TestHandleEvent_DeleteTearsDownStore(t *testing.T) {
 
 	if _, ok := stores.Load(uid); ok {
 		t.Fatalf("store for UID %q still present after delete event; handleEvent did not tear it down", uid)
+	}
+}
+
+// processDelete removes every series of the deleted monitor, whatever its other labels, and leaves other monitors'.
+func TestProcessDelete_removesEveryMonitorSeries(t *testing.T) {
+	t.Parallel()
+
+	controller := newTestController()
+
+	for _, name := range []string{"gone", "kept"} {
+		controller.resourcesMonitored.WithLabelValues("ns", name).Set(1)
+		controller.resourceCardinality.WithLabelValues("ns", name).Set(1)
+		controller.resourceCardinalityLimit.WithLabelValues("ns", name).Set(1)
+		controller.storeCardinality.WithLabelValues("ns", name, "v1/Pod").Set(1)
+		controller.storeCardinalityLimit.WithLabelValues("ns", name, "v1/Pod").Set(1)
+		// The store label is empty on family series, so rebuilding the label set from the store ID would miss them.
+		controller.familyCardinality.WithLabelValues("ns", name, "", "f").Set(1)
+		controller.familyCardinalityLimit.WithLabelValues("ns", name, "", "f").Set(1)
+		controller.duplicateStores.WithLabelValues("ns", name, "v1/Pod").Set(0)
+		// A family that never produced a sample has no cardinality tracker entry but still has this series.
+		controller.duplicateFamilies.WithLabelValues("ns", name, "quiet").Set(0)
+		controller.cardinalityExceeded.WithLabelValues("ns", name, "family", "f").Inc()
+	}
+
+	resource := &v1alpha1.ResourceMetricsMonitor{ObjectMeta: metav1.ObjectMeta{Name: "gone", Namespace: "ns", UID: uuid.NewUUID()}}
+
+	var stores sync.Map
+	if err := controller.processDelete(&stores, resource); err != nil {
+		t.Fatalf("processDelete returned an error: %v", err)
+	}
+
+	for _, collector := range []prometheus.Collector{
+		controller.resourcesMonitored, controller.resourceCardinality, controller.resourceCardinalityLimit, controller.storeCardinality,
+		controller.storeCardinalityLimit, controller.familyCardinality, controller.familyCardinalityLimit, controller.duplicateStores,
+		controller.duplicateFamilies, controller.cardinalityExceeded,
+	} {
+		if got := testutil.CollectAndCount(collector); got != 1 {
+			t.Errorf("%d series left in a vec after the delete, want only the kept monitor's", got)
+		}
+	}
+}
+
+// A delete processed after the monitor was recreated under the same name tears down the deleted monitor's stores,
+// not the new one's, and leaves the series, which now belong to the new monitor.
+func TestSyncHandler_deleteAfterRecreate(t *testing.T) {
+	t.Parallel()
+
+	controller := newTestController()
+	oldUID, newUID := uuid.NewUUID(), uuid.NewUUID()
+
+	factory := informers.NewSharedInformerFactory(fake.NewSimpleClientset(), 0)
+	recreated := &v1alpha1.ResourceMetricsMonitor{ObjectMeta: metav1.ObjectMeta{Name: "rmm", Namespace: "ns", UID: newUID}}
+
+	if err := factory.ResourceStateMetrics().V1alpha1().ResourceMetricsMonitors().Informer().GetIndexer().Add(recreated); err != nil {
+		t.Fatalf("adding the recreated monitor to the cache: %v", err)
+	}
+
+	controller.rsmInformerFactory = factory
+	controller.stores.Store(oldUID, []*StoreType{})
+	controller.stores.Store(newUID, []*StoreType{})
+	controller.resourcesMonitored.WithLabelValues("ns", "rmm").Set(1)
+
+	if err := controller.syncHandler(t.Context(), "ns/rmm", deleteEvent.String(), oldUID); err != nil {
+		t.Fatalf("syncHandler returned an error: %v", err)
+	}
+
+	if _, ok := controller.stores.Load(oldUID); ok {
+		t.Error("the deleted monitor's stores are still installed")
+	}
+
+	if _, ok := controller.stores.Load(newUID); !ok {
+		t.Error("the recreated monitor's stores were torn down")
+	}
+
+	if got := testutil.CollectAndCount(controller.resourcesMonitored); got != 1 {
+		t.Errorf("resources_monitored_info series = %d, want the recreated monitor's to stay", got)
 	}
 }
