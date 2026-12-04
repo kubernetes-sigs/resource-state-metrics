@@ -61,14 +61,6 @@ const (
 	LongTimeInterval  = time.Second
 )
 
-var (
-	rmmGVR = schema.GroupVersionResource{
-		Group:    v1alpha1.SchemeGroupVersion.Group,
-		Version:  v1alpha1.SchemeGroupVersion.Version,
-		Resource: "resourcemetricsmonitors",
-	}
-)
-
 // Framework provides utilities for e2e testing with mock clientsets.
 type Framework struct {
 	Options   *options.Options
