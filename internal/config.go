@@ -19,12 +19,10 @@ package internal
 import (
 	"context"
 	"errors"
-	"sync"
 	"time"
 
 	"github.com/kubernetes-sigs/resource-state-metrics/pkg/apis/resourcestatemetrics/v1alpha1"
 	"github.com/kubernetes-sigs/resource-state-metrics/pkg/resolver"
-	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/klog/v2"
@@ -33,7 +31,20 @@ import (
 // configure defines behaviours for working with configuration(s).
 type configure interface {
 	// build builds the given configuration.
-	build(ctx context.Context, stores *sync.Map)
+	build(ctx context.Context) *builtMonitor
+}
+
+// builtMonitor is the result of a build: the stores to install, and the duplicate counts the duplicate_stores and
+// duplicate_families gauges report. The controller installs it only if the monitor still owns its series.
+type builtMonitor struct {
+	// specGeneration is the spec generation the build was made from. A build is never installed over one made from a
+	// newer spec.
+	specGeneration    int64
+	stores            []*StoreType
+	duplicateStores   map[string]int // store key -> stores beyond the first with that key
+	duplicateFamilies map[string]int // family name -> stores beyond the first with that family
+	// stop stops the build's reflectors.
+	stop context.CancelFunc
 }
 
 // configurer knows how to work with RMM configurations.
@@ -49,8 +60,6 @@ type configurer struct {
 	cardinalityWarningRatio    float64
 	starlarkTimeout            time.Duration
 	starlarkMaxSteps           int
-	duplicateStores            *prometheus.GaugeVec
-	duplicateFamilies          *prometheus.GaugeVec
 }
 
 // Ensure configurer implements configure.
@@ -68,8 +77,6 @@ func newConfigurer(
 	cardinalityWarningRatio float64,
 	starlarkTimeout time.Duration,
 	starlarkMaxSteps int,
-	duplicateStores *prometheus.GaugeVec,
-	duplicateFamilies *prometheus.GaugeVec,
 ) *configurer {
 	return &configurer{
 		configuration:              resource.Spec.Configuration,
@@ -83,8 +90,6 @@ func newConfigurer(
 		cardinalityWarningRatio:    cardinalityWarningRatio,
 		starlarkTimeout:            starlarkTimeout,
 		starlarkMaxSteps:           starlarkMaxSteps,
-		duplicateStores:            duplicateStores,
-		duplicateFamilies:          duplicateFamilies,
 	}
 }
 
@@ -94,7 +99,7 @@ func storeKey(store *v1alpha1.Store) string {
 }
 
 // build constructs the metric stores from the parsed configuration.
-func (c *configurer) build(ctx context.Context, stores *sync.Map) {
+func (c *configurer) build(ctx context.Context) *builtMonitor {
 	logger := klog.FromContext(ctx)
 
 	// First pass: expand all wildcards and collect store configs
@@ -151,37 +156,36 @@ func (c *configurer) build(ctx context.Context, stores *sync.Map) {
 		deduplicatedStores = append(deduplicatedStores, *store)
 	}
 
-	// Set gauge metrics for duplicate stores. Always set so the value resets
-	// to 0 when a previously-duplicate config is fixed.
-	if c.duplicateStores != nil {
-		for key, count := range seenStores {
-			c.duplicateStores.WithLabelValues(namespace, name, key).Set(float64(count - 1))
-		}
+	built := &builtMonitor{
+		specGeneration:    c.resource.GetGeneration(),
+		stores:            make([]*StoreType, 0, len(deduplicatedStores)),
+		duplicateStores:   make(map[string]int, len(seenStores)),
+		duplicateFamilies: make(map[string]int, len(seenFamilies)),
 	}
 
-	// Set gauge metrics for families shared across multiple stores.
-	if c.duplicateFamilies != nil {
-		for familyName, storeKeys := range seenFamilies {
-			if len(storeKeys) > 1 {
-				logger.V(1).Info("Family name used in multiple stores - metrics will have duplicate HELP/TYPE lines",
-					"family", familyName,
-					"stores", storeKeys,
-					"namespace", namespace,
-					"name", name)
-			}
+	// Every store key and family is reported, so the count goes back to 0 when a duplicate is fixed.
+	for key, count := range seenStores {
+		built.duplicateStores[key] = count - 1
+	}
 
-			c.duplicateFamilies.WithLabelValues(namespace, name, familyName).Set(float64(len(storeKeys) - 1))
+	for familyName, storeKeys := range seenFamilies {
+		if len(storeKeys) > 1 {
+			logger.V(1).Info("Family name used in multiple stores - metrics will have duplicate HELP/TYPE lines",
+				"family", familyName,
+				"stores", storeKeys,
+				"namespace", namespace,
+				"name", name)
 		}
+
+		built.duplicateFamilies[familyName] = len(storeKeys) - 1
 	}
 
 	// Third pass: build the deduplicated stores
-	builtStores := make([]*StoreType, 0, len(deduplicatedStores))
 	for i := range deduplicatedStores {
-		s := c.buildStoreFromConfig(ctx, &deduplicatedStores[i])
-		builtStores = append(builtStores, s)
+		built.stores = append(built.stores, c.buildStoreFromConfig(ctx, &deduplicatedStores[i]))
 	}
 
-	stores.Store(c.resource.GetUID(), builtStores)
+	return built
 }
 
 func (c *configurer) buildStoreFromConfig(ctx context.Context, store *v1alpha1.Store) *StoreType {

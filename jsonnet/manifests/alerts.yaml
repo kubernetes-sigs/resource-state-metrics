@@ -23,7 +23,7 @@ groups:
       (
         sum by (cluster) (rate(resource_state_metrics_events_processed_total{job="resource-state-metrics", status="failed"}[5m]))
         /
-        sum by (cluster) (rate(resource_state_metrics_events_processed_total{job="resource-state-metrics"}[5m]))
+        sum by (cluster) (rate(resource_state_metrics_events_processed_total{job="resource-state-metrics", status!="skipped"}[5m]))
       ) > 0.1
     for: 15m
     labels:
@@ -76,7 +76,7 @@ groups:
       (
         sum by (cluster, namespace, name) (rate(resource_state_metrics_events_processed_total{job="resource-state-metrics", status="failed"}[15m]))
         /
-        sum by (cluster, namespace, name) (rate(resource_state_metrics_events_processed_total{job="resource-state-metrics"}[15m]))
+        sum by (cluster, namespace, name) (rate(resource_state_metrics_events_processed_total{job="resource-state-metrics", status!="skipped"}[15m]))
       ) > 0.5
     for: 30m
     labels:
