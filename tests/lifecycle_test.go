@@ -35,9 +35,6 @@ import (
 	"github.com/kubernetes-sigs/resource-state-metrics/pkg/apis/resourcestatemetrics/v1alpha1"
 	"github.com/kubernetes-sigs/resource-state-metrics/tests/framework"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/apimachinery/pkg/util/wait"
 )
@@ -95,37 +92,7 @@ func TestResourceMetricsMonitorDeletion(t *testing.T) {
 		},
 	}
 
-	f := framework.NewInforming(ctx, rmm)
-
-	if err := applyCRDManifests(ctx, t, f); err != nil {
-		t.Fatalf("Failed to apply CRD manifests: %v", err)
-	}
-
-	gvrToKindListMap := make(map[schema.GroupVersionResource]string)
-	indexedCRDs := f.GetIndexedCRDs()
-
-	for _, crd := range indexedCRDs {
-		for _, version := range crd.Spec.Versions {
-			gv := schema.GroupVersion{Group: crd.Spec.Group, Version: version.Name}
-
-			f.AddToScheme(func(scheme *runtime.Scheme) {
-				scheme.AddKnownTypes(gv, &unstructured.Unstructured{}, &unstructured.UnstructuredList{})
-			})
-
-			gvr := schema.GroupVersionResource{
-				Group:    crd.Spec.Group,
-				Version:  version.Name,
-				Resource: crd.Spec.Names.Plural,
-			}
-			gvrToKindListMap[gvr] = crd.Spec.Names.Kind + "List"
-		}
-	}
-
-	f.WithDynamicClient(gvrToKindListMap)
-
-	if err := applyCRManifests(ctx, t, f); err != nil {
-		t.Fatalf("Failed to apply CR manifests: %v", err)
-	}
+	f := newFramework(ctx, t, rmm)
 
 	if err := f.Start(ctx, 1); err != nil {
 		t.Fatalf("Failed to start controller: %v", err)
@@ -141,9 +108,7 @@ func TestResourceMetricsMonitorDeletion(t *testing.T) {
 
 	waitForMetrics(ctx, t, f.FetchTelemetryMetrics, resourcesMonitoredSeries, true)
 
-	// Through the RSM client, not f.DeleteRMM, which deletes through the dynamic client the RSM informer doesn't watch.
-	if err := f.RSMClient.ResourceStateMetricsV1alpha1().ResourceMetricsMonitors(namespace).
-		Delete(ctx, name, metav1.DeleteOptions{}); err != nil {
+	if err := f.DeleteRMM(ctx, namespace, name); err != nil {
 		t.Fatalf("Failed to delete RMM: %v", err)
 	}
 

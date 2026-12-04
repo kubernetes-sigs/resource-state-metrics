@@ -31,7 +31,7 @@ import (
 // configure defines behaviours for working with configuration(s).
 type configure interface {
 	// build builds the given configuration.
-	build(ctx context.Context) builtMonitor
+	build(ctx context.Context) *builtMonitor
 }
 
 // builtMonitor is the result of a build: the stores to install, and the duplicate counts the duplicate_stores and
@@ -43,6 +43,8 @@ type builtMonitor struct {
 	stores            []*StoreType
 	duplicateStores   map[string]int // store key -> stores beyond the first with that key
 	duplicateFamilies map[string]int // family name -> stores beyond the first with that family
+	// stop stops the build's reflectors.
+	stop context.CancelFunc
 }
 
 // configurer knows how to work with RMM configurations.
@@ -97,7 +99,7 @@ func storeKey(store *v1alpha1.Store) string {
 }
 
 // build constructs the metric stores from the parsed configuration.
-func (c *configurer) build(ctx context.Context) builtMonitor {
+func (c *configurer) build(ctx context.Context) *builtMonitor {
 	logger := klog.FromContext(ctx)
 
 	// First pass: expand all wildcards and collect store configs
@@ -154,7 +156,8 @@ func (c *configurer) build(ctx context.Context) builtMonitor {
 		deduplicatedStores = append(deduplicatedStores, *store)
 	}
 
-	built := builtMonitor{
+	built := &builtMonitor{
+		specGeneration:    c.resource.GetGeneration(),
 		stores:            make([]*StoreType, 0, len(deduplicatedStores)),
 		duplicateStores:   make(map[string]int, len(seenStores)),
 		duplicateFamilies: make(map[string]int, len(seenFamilies)),

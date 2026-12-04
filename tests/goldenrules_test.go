@@ -71,43 +71,7 @@ func TestGoldenRules(t *testing.T) {
 		t.Fatalf("Failed to load RMMs from golden rules: %v", err)
 	}
 
-	f := framework.NewInforming(ctx, initialRMMs...)
-
-	if err := applyCRDManifests(ctx, t, f); err != nil {
-		t.Fatalf("Failed to apply CRD manifests: %v", err)
-	}
-
-	gvrToKindListMap := make(map[schema.GroupVersionResource]string)
-	indexedCRDs := f.GetIndexedCRDs()
-
-	for _, crd := range indexedCRDs {
-		for _, version := range crd.Spec.Versions {
-			gv := schema.GroupVersion{Group: crd.Spec.Group, Version: version.Name}
-
-			f.AddToScheme(func(scheme *runtime.Scheme) {
-				scheme.AddKnownTypes(gv, &unstructured.Unstructured{}, &unstructured.UnstructuredList{})
-			})
-
-			// The dynamic client needs to know the List kind for each GVR to
-			// properly handle list operations. This is typically the singular Kind
-			// with "List" appended. This is also the reason why we aren't just
-			// passing the updated scheme to the dynamic client, as it doesn't have
-			// the necessary type information to derive the List kinds on its own.
-			// Regardless, we still update the scheme for other clients that may need it.
-			gvr := schema.GroupVersionResource{
-				Group:    crd.Spec.Group,
-				Version:  version.Name,
-				Resource: crd.Spec.Names.Plural,
-			}
-			gvrToKindListMap[gvr] = crd.Spec.Names.Kind + "List"
-		}
-	}
-
-	f.WithDynamicClient(gvrToKindListMap)
-
-	if err := applyCRManifests(ctx, t, f); err != nil {
-		t.Fatalf("Failed to apply CR manifests: %v", err)
-	}
+	f := newFramework(ctx, t, initialRMMs...)
 
 	if err := f.Start(ctx, 1); err != nil {
 		t.Fatalf("Failed to start controller: %v", err)
@@ -346,4 +310,49 @@ func validateMetricsOutput(t *testing.T, f *framework.Framework, expectedMetricL
 	if err := testutil.ScrapeAndCompare(url, strings.NewReader(expectedMetrics), familyNames...); err != nil {
 		t.Errorf("Metric comparison failed: %v", err)
 	}
+}
+
+// newFramework returns a framework whose informers hold the given objects, with the CRDs and CRs from the manifests
+// applied and a dynamic client that can list them.
+func newFramework(ctx context.Context, t *testing.T, objects ...runtime.Object) *framework.Framework {
+	t.Helper()
+
+	f := framework.NewInforming(ctx, objects...)
+
+	if err := applyCRDManifests(ctx, t, f); err != nil {
+		t.Fatalf("Failed to apply CRD manifests: %v", err)
+	}
+
+	gvrToKindListMap := make(map[schema.GroupVersionResource]string)
+
+	for _, crd := range f.GetIndexedCRDs() {
+		for _, version := range crd.Spec.Versions {
+			gv := schema.GroupVersion{Group: crd.Spec.Group, Version: version.Name}
+
+			f.AddToScheme(func(scheme *runtime.Scheme) {
+				scheme.AddKnownTypes(gv, &unstructured.Unstructured{}, &unstructured.UnstructuredList{})
+			})
+
+			// The dynamic client needs to know the List kind for each GVR to
+			// properly handle list operations. This is typically the singular Kind
+			// with "List" appended. This is also the reason why we aren't just
+			// passing the updated scheme to the dynamic client, as it doesn't have
+			// the necessary type information to derive the List kinds on its own.
+			// Regardless, we still update the scheme for other clients that may need it.
+			gvr := schema.GroupVersionResource{
+				Group:    crd.Spec.Group,
+				Version:  version.Name,
+				Resource: crd.Spec.Names.Plural,
+			}
+			gvrToKindListMap[gvr] = crd.Spec.Names.Kind + "List"
+		}
+	}
+
+	f.WithDynamicClient(gvrToKindListMap)
+
+	if err := applyCRManifests(ctx, t, f); err != nil {
+		t.Fatalf("Failed to apply CR manifests: %v", err)
+	}
+
+	return f
 }

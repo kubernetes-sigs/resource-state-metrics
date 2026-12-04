@@ -40,6 +40,7 @@ import (
 	"golang.org/x/time/rate"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -102,19 +103,12 @@ type Controller struct {
 	workqueue          workqueue.TypedRateLimitingInterface[workItem]
 	recorder           record.EventRecorder
 	stores             sync.Map
-	// seriesOwners maps a monitor's namespace/name key to the UID whose series carry them. The series are labelled by
-	// name, so a monitor recreated under the same name shares them with the deleted one; the owner says whether the
-	// delete or the new monitor's add removes the old ones, whichever runs first, and even if the add fails.
-	// seriesOwnersMu holds the owner check and the removal together, so a delete can't remove series an add claimed
-	// in between.
+	// seriesOwners maps namespace/name to the UID that owns the series labelled with them, which a monitor recreated
+	// under the name shares with the deleted one. installed holds each UID's installed build. Both are guarded by
+	// seriesOwnersMu, which a check and the write it allows hold together.
 	seriesOwnersMu sync.Mutex
 	seriesOwners   map[string]types.UID
-	// builds holds each monitor's installed build, under seriesOwnersMu. A cardinality pass records and persists only
-	// while the build it measured is the one installed.
-	builds map[types.UID]*builtMonitor
-	// statusLocks holds a lock per installed monitor UID, under seriesOwnersMu, so the cardinality passes of one monitor
-	// persist its status one at a time.
-	statusLocks map[types.UID]*sync.Mutex
+	installed      map[types.UID]*installedMonitor
 	// cardinalityPasses tracks the cardinality goroutines builds start, so tests can wait for them.
 	cardinalityPasses sync.WaitGroup
 	// cardinalityPollInterval and cardinalityPollTimeout pace a pass's wait for its stores to sync.
@@ -163,6 +157,8 @@ func NewController(
 		workqueue:               workqueue.NewTypedRateLimitingQueue[workItem](ratelimiter),
 		recorder:                recorder,
 		options:                 options,
+		seriesOwners:            map[string]types.UID{},
+		installed:               map[types.UID]*installedMonitor{},
 		cardinalityPollInterval: defaultCardinalityPollInterval,
 		cardinalityPollTimeout:  defaultCardinalityPollTimeout,
 		globalCardinalityManager: NewGlobalCardinalityManager(
@@ -382,21 +378,15 @@ func (c *Controller) updateHandler(logger klog.Logger) func(interface{}, interfa
 }
 
 func (c *Controller) enqueue(obj interface{}, event eventType) {
-	object, ok := obj.(metav1.Object)
-	if !ok {
-		tombstone, ok := obj.(cache.DeletedFinalStateUnknown)
-		if !ok {
-			utilruntime.HandleError(fmt.Errorf("error decoding object, invalid type %T", obj))
+	if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+		obj = tombstone.Obj
+	}
 
-			return
-		}
+	object, err := meta.Accessor(obj)
+	if err != nil {
+		utilruntime.HandleError(fmt.Errorf("error decoding object: %w", err))
 
-		object, ok = tombstone.Obj.(metav1.Object)
-		if !ok {
-			utilruntime.HandleError(fmt.Errorf("error decoding object tombstone, invalid type %T", tombstone.Obj))
-
-			return
-		}
+		return
 	}
 
 	key, err := cache.MetaNamespaceKeyFunc(object)

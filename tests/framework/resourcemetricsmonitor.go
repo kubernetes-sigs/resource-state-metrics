@@ -141,7 +141,7 @@ func (f *Framework) WaitForRMMProcessed(ctx context.Context, namespace, name str
 	}
 }
 
-// DeleteRMM deletes a ResourceMetricsMonitor using DeleteCR.
+// DeleteRMM deletes a ResourceMetricsMonitor through the RSM client, which the controller's informer watches.
 func (f *Framework) DeleteRMM(ctx context.Context, namespace, name string) error {
-	return f.DeleteCR(ctx, rmmGVR, namespace, name)
+	return f.RSMClient.ResourceStateMetricsV1alpha1().ResourceMetricsMonitors(namespace).Delete(ctx, name, metav1.DeleteOptions{})
 }
