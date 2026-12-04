@@ -112,9 +112,9 @@ type Controller struct {
 	// builds holds each monitor's installed build, under seriesOwnersMu. A cardinality pass records and persists only
 	// while the build it measured is the one installed.
 	builds map[types.UID]*builtMonitor
-	// statusLocks holds a *sync.Mutex per monitor UID, so the cardinality passes of one monitor persist its status one
-	// at a time.
-	statusLocks sync.Map
+	// statusLocks holds a lock per installed monitor UID, under seriesOwnersMu, so the cardinality passes of one monitor
+	// persist its status one at a time.
+	statusLocks map[types.UID]*sync.Mutex
 	// cardinalityPasses tracks the cardinality goroutines builds start, so tests can wait for them.
 	cardinalityPasses sync.WaitGroup
 	// cardinalityPollInterval and cardinalityPollTimeout pace a pass's wait for its stores to sync.
@@ -218,7 +218,7 @@ func (c *Controller) Run(ctx context.Context, workers int) error {
 	c.eventsProcessed = promauto.With(registry).NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace,
 		Name:      "events_processed_total",
-		Help:      "Total number of events processed by type and status: success, failed, or skipped for a monitor replaced under the same name.",
+		Help:      "Total number of events processed by type and status: success, failed, or skipped for a monitor replaced under the same name or a build superseded by a newer spec.",
 	}, []string{"namespace", "name", "event_type", "status"})
 
 	c.evaluations = newEvaluationCounters(registry, namespace)
