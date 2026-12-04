@@ -26,8 +26,10 @@ import (
 
 	"github.com/kubernetes-sigs/resource-state-metrics/internal/version"
 	"github.com/kubernetes-sigs/resource-state-metrics/pkg/apis/resourcestatemetrics/v1alpha1"
+	listers "github.com/kubernetes-sigs/resource-state-metrics/pkg/generated/listers/resourcestatemetrics/v1alpha1"
 	"github.com/prometheus/client_golang/prometheus"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/klog/v2"
@@ -56,31 +58,6 @@ func (e eventType) String() string {
 
 func (c *Controller) handleEvent(ctx context.Context, stores *sync.Map, event string, object metav1.Object) error {
 	logger := klog.FromContext(ctx)
-
-	// Deletes skip validateAndPrepareResource/emitSuccess entirely: the
-	// resource is already gone from the API server by the time a delete event
-	// is processed, so any Get/UpdateStatus against it would always fail with
-	// NotFound, short-circuiting handleEvent before the stores were torn down.
-	if event == deleteEvent.String() {
-		resource, ok := object.(*v1alpha1.ResourceMetricsMonitor)
-		if !ok {
-			logger.Error(errors.New("failed to cast object to ResourceMetricsMonitor"), "cannot handle event")
-			c.eventsProcessed.WithLabelValues(object.GetNamespace(), object.GetName(), event, "failed").Inc()
-
-			return nil
-		}
-
-		if err := c.processDelete(stores, resource); err != nil {
-			logger.Error(err, "event processing failed")
-			c.eventsProcessed.WithLabelValues(resource.GetNamespace(), resource.GetName(), event, "failed").Inc()
-
-			return nil
-		}
-
-		c.eventsProcessed.WithLabelValues(resource.GetNamespace(), resource.GetName(), event, "success").Inc()
-
-		return nil
-	}
 
 	resource, err := c.validateAndPrepareResource(ctx, object, event)
 	if err != nil {
@@ -145,8 +122,6 @@ func (c *Controller) processEvent(ctx context.Context, stores *sync.Map, event s
 	switch event {
 	case addEvent.String(), updateEvent.String():
 		return c.processAddOrUpdate(ctx, stores, event, resource, emitDone)
-	case deleteEvent.String():
-		return c.processDelete(stores, resource)
 	default:
 		logger := klog.FromContext(ctx)
 		logger.Error(fmt.Errorf("unknown event type (%s)", event), "cannot process the resource")
@@ -159,6 +134,10 @@ func (c *Controller) processEvent(ctx context.Context, stores *sync.Map, event s
 
 func (c *Controller) processAddOrUpdate(ctx context.Context, stores *sync.Map, _ string, resource *v1alpha1.ResourceMetricsMonitor, emitDone <-chan struct{}) error {
 	stores.Delete(resource.GetUID())
+	// The build sets the gauges again for the stores and families the spec has now. Clearing them first drops those of
+	// stores and families removed from the spec, and of a deleted monitor with the same name whose delete left them to
+	// this one.
+	c.forgetMonitorGauges(resource.GetNamespace(), resource.GetName())
 
 	configurerInstance := newConfigurer(
 		c.dynamicClientset,
@@ -214,7 +193,19 @@ func (c *Controller) processAddOrUpdate(ctx context.Context, stores *sync.Map, _
 	return nil
 }
 
-func (c *Controller) processDelete(stores *sync.Map, resource *v1alpha1.ResourceMetricsMonitor) error {
+// handleDelete tears down a deleted monitor. It skips validateAndPrepareResource and emitSuccess, which would fail
+// with NotFound for a monitor the API server no longer has.
+func (c *Controller) handleDelete(namespace, name string, uid types.UID) {
+	resource := &v1alpha1.ResourceMetricsMonitor{}
+	resource.SetNamespace(namespace)
+	resource.SetName(name)
+	resource.SetUID(uid)
+
+	c.processDelete(&c.stores, resource)
+	c.eventsProcessed.WithLabelValues(namespace, name, deleteEvent.String(), "success").Inc()
+}
+
+func (c *Controller) processDelete(stores *sync.Map, resource *v1alpha1.ResourceMetricsMonitor) {
 	stores.Delete(resource.GetUID())
 	c.globalCardinalityManager.DeleteResource(resource.GetUID())
 	c.globalCardinality.Set(float64(c.globalCardinalityManager.GetGlobalTotal()))
@@ -222,12 +213,15 @@ func (c *Controller) processDelete(stores *sync.Map, resource *v1alpha1.Resource
 	// The per-monitor series are labelled by namespace and name, not by UID. When a monitor recreated under the same
 	// name already replaced this one, they are the new monitor's, so they stay.
 	if c.replacedBy(resource) {
-		return nil
+		return
 	}
 
 	c.forgetMonitorSeries(resource.GetNamespace(), resource.GetName())
+}
 
-	return nil
+// monitorLister reads ResourceMetricsMonitors from the informer cache.
+func (c *Controller) monitorLister() listers.ResourceMetricsMonitorLister {
+	return c.rsmInformerFactory.ResourceStateMetrics().V1alpha1().ResourceMetricsMonitors().Lister()
 }
 
 // replacedBy reports whether the informer cache holds a different monitor under the deleted one's namespace and name.
@@ -236,8 +230,7 @@ func (c *Controller) replacedBy(resource *v1alpha1.ResourceMetricsMonitor) bool 
 		return false
 	}
 
-	current, err := c.rsmInformerFactory.ResourceStateMetrics().V1alpha1().ResourceMetricsMonitors().Lister().
-		ResourceMetricsMonitors(resource.GetNamespace()).Get(resource.GetName())
+	current, err := c.monitorLister().ResourceMetricsMonitors(resource.GetNamespace()).Get(resource.GetName())
 
 	return err == nil && current.GetUID() != resource.GetUID()
 }
@@ -245,11 +238,17 @@ func (c *Controller) replacedBy(resource *v1alpha1.ResourceMetricsMonitor) bool 
 // forgetMonitorSeries removes every series labelled with a deleted monitor's namespace and name, whatever its other
 // labels, so a store, family or level the monitor no longer reports can't be missed.
 func (c *Controller) forgetMonitorSeries(namespace, name string) {
+	c.forgetMonitorGauges(namespace, name)
+	c.cardinalityExceeded.DeletePartialMatch(prometheus.Labels{"namespace": namespace, "name": name})
+	c.evaluations.forget(namespace, name)
+}
+
+// forgetMonitorGauges removes the gauges that describe a monitor's current state. Its counters stay, so an update
+// doesn't reset them.
+func (c *Controller) forgetMonitorGauges(namespace, name string) {
 	monitor := prometheus.Labels{"namespace": namespace, "name": name}
 
-	for _, vec := range []interface {
-		DeletePartialMatch(labels prometheus.Labels) int
-	}{
+	for _, vec := range []*prometheus.GaugeVec{
 		c.resourcesMonitored,
 		c.resourceCardinality,
 		c.resourceCardinalityLimit,
@@ -259,18 +258,10 @@ func (c *Controller) forgetMonitorSeries(namespace, name string) {
 		c.familyCardinalityLimit,
 		c.duplicateStores,
 		c.duplicateFamilies,
-		c.cardinalityExceeded,
 	} {
 		vec.DeletePartialMatch(monitor)
 	}
-
-	c.evaluations.forget(namespace, name)
 }
-
-// deleteStoreCardinalityMetrics removes the per-store and per-family
-// cardinality gauges (and their limits and duplicate counters) for a
-// resource's stores, mirroring the label sets aggregateStoreCardinality and
-// configurer.build populate them with.
 
 func (c *Controller) emitSuccess(ctx context.Context, monitor *v1alpha1.ResourceMetricsMonitor, statusBool metav1.ConditionStatus, message string) (*v1alpha1.ResourceMetricsMonitor, error) {
 	kObj := klog.KObj(monitor).String()

@@ -65,10 +65,8 @@ const (
 // schemeOnce ensures scheme registration happens only once (thread-safe for parallel tests).
 var schemeOnce sync.Once
 
-// workItem is a single workqueue entry. uid is captured at enqueue time,
-// rather than re-derived when the item is processed, because a deleteEvent's
-// underlying resource is already gone from both the API server and the
-// informer cache by the time syncHandler runs, and c.stores is keyed by UID.
+// workItem is a single workqueue entry. uid is set only for a delete: the monitor is gone from the cache by then,
+// and its stores are keyed by UID.
 type workItem struct {
 	key   string
 	event string
@@ -379,7 +377,14 @@ func (c *Controller) enqueue(obj interface{}, event eventType) {
 		return
 	}
 
-	c.workqueue.Add(workItem{key: key, event: event.String(), uid: object.GetUID()})
+	// Only a delete carries the UID. An add or update looks the monitor up when it runs, so leaving the UID out keeps
+	// one queued item per key and event, which also stops two workers rebuilding the same monitor at once.
+	item := workItem{key: key, event: event.String()}
+	if event == deleteEvent {
+		item.uid = object.GetUID()
+	}
+
+	c.workqueue.Add(item)
 }
 
 func (c *Controller) processNextWorkItem(ctx context.Context) bool {
@@ -424,18 +429,15 @@ func (c *Controller) syncHandler(ctx context.Context, key string, event string, 
 		return nil
 	}
 
-	// A delete is built from the work item: a lookup by name would find a monitor recreated under the same name since,
+	// A delete uses the work item's UID: a lookup by name would find a monitor recreated under the same name since,
 	// and tear that one down instead.
 	if event == deleteEvent.String() {
-		resource := &v1alpha1.ResourceMetricsMonitor{}
-		resource.SetNamespace(namespace)
-		resource.SetName(name)
-		resource.SetUID(uid)
+		c.handleDelete(namespace, name, uid)
 
-		return c.handleObject(ctx, resource, event)
+		return nil
 	}
 
-	resource, err := c.rsmInformerFactory.ResourceStateMetrics().V1alpha1().ResourceMetricsMonitors().Lister().ResourceMetricsMonitors(namespace).Get(name)
+	resource, err := c.monitorLister().ResourceMetricsMonitors(namespace).Get(name)
 	if err != nil && !errors.IsNotFound(err) {
 		return fmt.Errorf("error getting ResourceMetricsMonitor %q: %w", klog.KRef(namespace, name), err)
 	}

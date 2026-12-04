@@ -17,7 +17,6 @@ limitations under the License.
 package internal
 
 import (
-	"context"
 	"sync"
 	"testing"
 
@@ -27,13 +26,14 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/uuid"
+	"k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/util/workqueue"
 )
 
-// newTestController returns a Controller with just enough state initialized
-// to exercise handleEvent's delete path: the metrics processDelete touches,
-// and the cardinality manager. It deliberately leaves rsmClientset nil, since
-// a correctly handled delete must never need to reach the API server.
+// newTestController returns a Controller with the metrics and cardinality manager a delete touches. rsmClientset stays
+// nil, since a delete must never reach the API server.
 func newTestController() *Controller {
 	return &Controller{
 		globalCardinalityManager: NewGlobalCardinalityManager(0, 0, 0),
@@ -55,37 +55,26 @@ func newTestController() *Controller {
 	}
 }
 
-// TestHandleEvent_DeleteTearsDownStore reproduces the "deleting an RMM never
-// tears down its stores" issue: a store is seeded under a resource's UID,
-// then a deleteEvent is fired through handleEvent for a resource the API
-// server no longer has (rsmClientset is nil here, so any Get/UpdateStatus
-// call would panic, exactly mirroring what a real NotFound would trigger).
-// Before the fix, handleEvent always called validateAndPrepareResource
-// first, which would fail for a deleted resource and return before
-// processDelete ever ran, leaking the store.
-func TestHandleEvent_DeleteTearsDownStore(t *testing.T) {
+// A delete tears down the monitor's stores without reaching the API server: rsmClientset is nil, so any Get or
+// UpdateStatus would panic. Before the fix, the delete went through validateAndPrepareResource, failed with NotFound
+// and never reached processDelete.
+func TestSyncHandler_deleteTearsDownStores(t *testing.T) {
 	t.Parallel()
 
-	c := newTestController()
-
+	controller := newTestController()
 	uid := uuid.NewUUID()
-	resource := &v1alpha1.ResourceMetricsMonitor{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "deleted-rmm",
-			Namespace: "default",
-			UID:       uid,
-		},
+	controller.stores.Store(uid, []*StoreType{})
+
+	if err := controller.syncHandler(t.Context(), "default/deleted-rmm", deleteEvent.String(), uid); err != nil {
+		t.Fatalf("syncHandler returned an error: %v", err)
 	}
 
-	var stores sync.Map
-	stores.Store(uid, []*StoreType{})
-
-	if err := c.handleEvent(context.Background(), &stores, deleteEvent.String(), resource); err != nil {
-		t.Fatalf("handleEvent returned an error: %v", err)
+	if _, ok := controller.stores.Load(uid); ok {
+		t.Errorf("stores for UID %q still installed after the delete", uid)
 	}
 
-	if _, ok := stores.Load(uid); ok {
-		t.Fatalf("store for UID %q still present after delete event; handleEvent did not tear it down", uid)
+	if got := testutil.ToFloat64(controller.eventsProcessed.WithLabelValues("default", "deleted-rmm", deleteEvent.String(), "success")); got != 1 {
+		t.Errorf("successful deletes counted = %v, want 1", got)
 	}
 }
 
@@ -113,9 +102,7 @@ func TestProcessDelete_removesEveryMonitorSeries(t *testing.T) {
 	resource := &v1alpha1.ResourceMetricsMonitor{ObjectMeta: metav1.ObjectMeta{Name: "gone", Namespace: "ns", UID: uuid.NewUUID()}}
 
 	var stores sync.Map
-	if err := controller.processDelete(&stores, resource); err != nil {
-		t.Fatalf("processDelete returned an error: %v", err)
-	}
+	controller.processDelete(&stores, resource)
 
 	for _, collector := range []prometheus.Collector{
 		controller.resourcesMonitored, controller.resourceCardinality, controller.resourceCardinalityLimit, controller.storeCardinality,
@@ -162,5 +149,42 @@ func TestSyncHandler_deleteAfterRecreate(t *testing.T) {
 
 	if got := testutil.CollectAndCount(controller.resourcesMonitored); got != 1 {
 		t.Errorf("resources_monitored_info series = %d, want the recreated monitor's to stay", got)
+	}
+}
+
+// Adds and updates queue only the key, so two for the same name are one item even across UIDs, and two workers can't
+// rebuild one monitor at once. A delete carries its UID, from a tombstone too.
+func TestEnqueue_onlyDeletesCarryTheUID(t *testing.T) {
+	t.Parallel()
+
+	controller := newTestController()
+	controller.workqueue = workqueue.NewTypedRateLimitingQueue[workItem](workqueue.DefaultTypedControllerRateLimiter[workItem]())
+	t.Cleanup(controller.workqueue.ShutDown)
+
+	oldUID, newUID := uuid.NewUUID(), uuid.NewUUID()
+	monitor := func(uid types.UID) *v1alpha1.ResourceMetricsMonitor {
+		return &v1alpha1.ResourceMetricsMonitor{ObjectMeta: metav1.ObjectMeta{Name: "rmm", Namespace: "ns", UID: uid}}
+	}
+
+	controller.enqueue(monitor(oldUID), addEvent)
+	controller.enqueue(monitor(newUID), addEvent)
+	controller.enqueue(cache.DeletedFinalStateUnknown{Key: "ns/rmm", Obj: monitor(oldUID)}, deleteEvent)
+
+	if got := controller.workqueue.Len(); got != 2 {
+		t.Fatalf("queued items = %d, want one add and one delete", got)
+	}
+
+	for range 2 {
+		item, _ := controller.workqueue.Get()
+		controller.workqueue.Done(item)
+
+		wantUID := types.UID("")
+		if item.event == deleteEvent.String() {
+			wantUID = oldUID
+		}
+
+		if item.uid != wantUID {
+			t.Errorf("%s item carries UID %q, want %q", item.event, item.uid, wantUID)
+		}
 	}
 }
