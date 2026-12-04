@@ -17,12 +17,11 @@ limitations under the License.
 package internal
 
 import (
+	"reflect"
 	"sync"
 	"testing"
 
 	"github.com/kubernetes-sigs/resource-state-metrics/pkg/apis/resourcestatemetrics/v1alpha1"
-	"github.com/kubernetes-sigs/resource-state-metrics/pkg/generated/clientset/versioned/fake"
-	informers "github.com/kubernetes-sigs/resource-state-metrics/pkg/generated/informers/externalversions"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -30,6 +29,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/uuid"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/util/workqueue"
+	"k8s.io/klog/v2"
 )
 
 // newTestController returns a Controller with the metrics and cardinality manager a delete touches. rsmClientset stays
@@ -100,6 +100,7 @@ func TestProcessDelete_removesEveryMonitorSeries(t *testing.T) {
 	}
 
 	resource := &v1alpha1.ResourceMetricsMonitor{ObjectMeta: metav1.ObjectMeta{Name: "gone", Namespace: "ns", UID: uuid.NewUUID()}}
+	controller.claimSeries("ns", "gone", resource.GetUID())
 
 	var stores sync.Map
 	controller.processDelete(&stores, resource)
@@ -115,45 +116,171 @@ func TestProcessDelete_removesEveryMonitorSeries(t *testing.T) {
 	}
 }
 
-// A delete processed after the monitor was recreated under the same name tears down the deleted monitor's stores,
-// not the new one's, and leaves the series, which now belong to the new monitor.
+// A monitor deleted and recreated under the same name leaves none of its series to the new one, whichever of its
+// delete and the new monitor's add runs first, and the delete never removes the new monitor's stores or series.
 func TestSyncHandler_deleteAfterRecreate(t *testing.T) {
 	t.Parallel()
 
-	controller := newTestController()
-	oldUID, newUID := uuid.NewUUID(), uuid.NewUUID()
-
-	factory := informers.NewSharedInformerFactory(fake.NewSimpleClientset(), 0)
-	recreated := &v1alpha1.ResourceMetricsMonitor{ObjectMeta: metav1.ObjectMeta{Name: "rmm", Namespace: "ns", UID: newUID}}
-
-	if err := factory.ResourceStateMetrics().V1alpha1().ResourceMetricsMonitors().Informer().GetIndexer().Add(recreated); err != nil {
-		t.Fatalf("adding the recreated monitor to the cache: %v", err)
+	setSeries := func(controller *Controller, family string) {
+		controller.resourcesMonitored.WithLabelValues("ns", "rmm").Set(1)
+		controller.storeCardinality.WithLabelValues("ns", "rmm", "v1/Pod").Set(1)
+		controller.familyCardinality.WithLabelValues("ns", "rmm", "", family).Set(1)
+		controller.cardinalityExceeded.WithLabelValues("ns", "rmm", "family", family).Inc()
 	}
 
-	controller.rsmInformerFactory = factory
-	controller.stores.Store(oldUID, []*StoreType{})
-	controller.stores.Store(newUID, []*StoreType{})
-	controller.resourcesMonitored.WithLabelValues("ns", "rmm").Set(1)
+	for _, order := range []struct {
+		name            string
+		addBeforeDelete bool
+	}{
+		{name: "delete first"},
+		{name: "add first", addBeforeDelete: true},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			t.Parallel()
 
-	if err := controller.syncHandler(t.Context(), "ns/rmm", deleteEvent.String(), oldUID); err != nil {
-		t.Fatalf("syncHandler returned an error: %v", err)
-	}
+			controller := newTestController()
+			oldUID, newUID := uuid.NewUUID(), uuid.NewUUID()
 
-	if _, ok := controller.stores.Load(oldUID); ok {
-		t.Error("the deleted monitor's stores are still installed")
-	}
+			controller.claimSeries("ns", "rmm", oldUID)
+			controller.stores.Store(oldUID, []*StoreType{})
+			setSeries(controller, "old")
 
-	if _, ok := controller.stores.Load(newUID); !ok {
-		t.Error("the recreated monitor's stores were torn down")
-	}
+			deleteOld := func() {
+				if err := controller.syncHandler(t.Context(), "ns/rmm", deleteEvent.String(), oldUID); err != nil {
+					t.Fatalf("syncHandler returned an error: %v", err)
+				}
+			}
 
-	if got := testutil.CollectAndCount(controller.resourcesMonitored); got != 1 {
-		t.Errorf("resources_monitored_info series = %d, want the recreated monitor's to stay", got)
+			if !order.addBeforeDelete {
+				deleteOld()
+			}
+
+			controller.claimSeries("ns", "rmm", newUID)
+			controller.stores.Store(newUID, []*StoreType{})
+			setSeries(controller, "new")
+
+			if order.addBeforeDelete {
+				deleteOld()
+			}
+
+			if _, ok := controller.stores.Load(oldUID); ok {
+				t.Error("the deleted monitor's stores are still installed")
+			}
+
+			if _, ok := controller.stores.Load(newUID); !ok {
+				t.Error("the recreated monitor's stores were torn down")
+			}
+
+			for _, collector := range []prometheus.Collector{
+				controller.resourcesMonitored, controller.storeCardinality, controller.familyCardinality, controller.cardinalityExceeded,
+			} {
+				if got := testutil.CollectAndCount(collector); got != 1 {
+					t.Errorf("%d series in a vec, want only the recreated monitor's", got)
+				}
+			}
+
+			if got := testutil.ToFloat64(controller.cardinalityExceeded.WithLabelValues("ns", "rmm", "family", "new")); got != 1 {
+				t.Errorf("recreated monitor's cardinality_exceeded_total = %v, want 1", got)
+			}
+		})
 	}
 }
 
-// Adds and updates queue only the key, so two for the same name are one item even across UIDs, and two workers can't
-// rebuild one monitor at once. A delete carries its UID, from a tombstone too.
+// An update removes the gauges of the stores and families it dropped and keeps the others, so they never go missing.
+func TestForgetRemovedGauges(t *testing.T) {
+	t.Parallel()
+
+	controller := newTestController()
+	store := func(kind string, families ...string) *StoreType {
+		built := &StoreType{Version: "v1", Kind: kind}
+		for _, family := range families {
+			built.Families = append(built.Families, &FamilyType{Family: v1alpha1.Family{Name: family}})
+		}
+
+		return built
+	}
+
+	for _, name := range []string{"rmm", "other"} {
+		for _, storeID := range []string{"/v1/Pod", "/v1/Node"} {
+			controller.storeCardinality.WithLabelValues("ns", name, storeID).Set(1)
+			controller.storeCardinalityLimit.WithLabelValues("ns", name, storeID).Set(1)
+			controller.duplicateStores.WithLabelValues("ns", name, storeID).Set(0)
+		}
+
+		for _, family := range []string{"kept", "dropped", "node"} {
+			controller.familyCardinality.WithLabelValues("ns", name, "", family).Set(1)
+			controller.familyCardinalityLimit.WithLabelValues("ns", name, "", family).Set(1)
+			controller.duplicateFamilies.WithLabelValues("ns", name, family).Set(0)
+		}
+	}
+
+	controller.cardinalityExceeded.WithLabelValues("ns", "rmm", "family", "dropped").Inc()
+
+	controller.forgetRemovedGauges("ns", "rmm",
+		[]*StoreType{store("Pod", "kept", "dropped"), store("Node", "node")},
+		[]*StoreType{store("Pod", "kept")})
+
+	for _, tc := range []struct {
+		vec  *prometheus.GaugeVec
+		want int
+	}{
+		// The other monitor's two stores or three families, and the updated monitor's kept ones.
+		{controller.storeCardinality, 3},
+		{controller.storeCardinalityLimit, 3},
+		{controller.duplicateStores, 3},
+		{controller.familyCardinality, 4},
+		{controller.familyCardinalityLimit, 4},
+		{controller.duplicateFamilies, 4},
+	} {
+		if got := testutil.CollectAndCount(tc.vec); got != tc.want {
+			t.Errorf("%d series left in a vec, want %d", got, tc.want)
+		}
+	}
+
+	if testutil.ToFloat64(controller.storeCardinality.WithLabelValues("ns", "rmm", "/v1/Pod")) != 1 ||
+		testutil.ToFloat64(controller.familyCardinality.WithLabelValues("ns", "rmm", "", "kept")) != 1 {
+		t.Error("the kept store's or family's gauge was reset")
+	}
+
+	if got := testutil.CollectAndCount(controller.cardinalityExceeded); got != 1 {
+		t.Errorf("cardinality_exceeded_total series = %d, want the counter kept across an update", got)
+	}
+}
+
+// A relist after a watch gap reports a deleted and recreated monitor as an update. It's queued as the old UID's delete
+// and the new monitor's add, even when the spec didn't change.
+func TestUpdateHandler_recreatedMonitorIsDeleteAndAdd(t *testing.T) {
+	t.Parallel()
+
+	controller := newTestController()
+	controller.workqueue = workqueue.NewTypedRateLimitingQueue[workItem](workqueue.DefaultTypedControllerRateLimiter[workItem]())
+	t.Cleanup(controller.workqueue.ShutDown)
+
+	oldUID := uuid.NewUUID()
+	deleted := &v1alpha1.ResourceMetricsMonitor{ObjectMeta: metav1.ObjectMeta{Name: "rmm", Namespace: "ns", UID: oldUID, ResourceVersion: "1"}}
+	recreated := &v1alpha1.ResourceMetricsMonitor{ObjectMeta: metav1.ObjectMeta{Name: "rmm", Namespace: "ns", UID: uuid.NewUUID(), ResourceVersion: "2"}}
+
+	controller.updateHandler(klog.Background())(deleted, recreated)
+
+	got := map[workItem]bool{}
+
+	for controller.workqueue.Len() > 0 {
+		item, _ := controller.workqueue.Get()
+		controller.workqueue.Done(item)
+		got[item] = true
+	}
+
+	want := map[workItem]bool{
+		{key: "ns/rmm", event: deleteEvent.String(), uid: oldUID}: true,
+		{key: "ns/rmm", event: addEvent.String()}:                 true,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("queued %v, want %v", got, want)
+	}
+}
+
+// Adds and updates queue only the key, so two for the same name are one item even across UIDs. A delete carries its
+// UID, from a tombstone too.
 func TestEnqueue_onlyDeletesCarryTheUID(t *testing.T) {
 	t.Parallel()
 
