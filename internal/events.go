@@ -223,15 +223,29 @@ func (c *Controller) monitorLister() listers.ResourceMetricsMonitorLister {
 // claimSeries makes uid the owner of the monitor's series. If a deleted monitor of the same name still owns them, its
 // series are removed first, counters included, so the new monitor starts clean.
 func (c *Controller) claimSeries(namespace, name string, uid types.UID) {
-	previous, owned := c.seriesOwners.Swap(namespace+"/"+name, uid)
-	if owned && previous != uid {
+	c.seriesOwnersMu.Lock()
+	defer c.seriesOwnersMu.Unlock()
+
+	if c.seriesOwners == nil {
+		c.seriesOwners = map[string]types.UID{}
+	}
+
+	key := namespace + "/" + name
+	if previous, owned := c.seriesOwners[key]; owned && previous != uid {
 		c.forgetMonitorSeries(namespace, name)
 	}
+
+	c.seriesOwners[key] = uid
 }
 
 // releaseSeries removes a deleted monitor's series, unless a monitor recreated under the same name has claimed them.
 func (c *Controller) releaseSeries(namespace, name string, uid types.UID) {
-	if c.seriesOwners.CompareAndDelete(namespace+"/"+name, uid) {
+	c.seriesOwnersMu.Lock()
+	defer c.seriesOwnersMu.Unlock()
+
+	key := namespace + "/" + name
+	if owner, owned := c.seriesOwners[key]; owned && owner == uid {
+		delete(c.seriesOwners, key)
 		c.forgetMonitorSeries(namespace, name)
 	}
 }

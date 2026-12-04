@@ -315,3 +315,28 @@ func TestEnqueue_onlyDeletesCarryTheUID(t *testing.T) {
 		}
 	}
 }
+
+// A delete of the old monitor running on one worker while the recreated monitor's add runs on another never removes
+// the series the add has set since claiming them.
+func TestSeriesOwnership_deleteRacingRecreatedAdd(t *testing.T) {
+	t.Parallel()
+
+	for range 2000 {
+		controller := newTestController()
+		oldUID, newUID := uuid.NewUUID(), uuid.NewUUID()
+		controller.claimSeries("ns", "rmm", oldUID)
+
+		var workers sync.WaitGroup
+
+		workers.Go(func() { controller.releaseSeries("ns", "rmm", oldUID) })
+		workers.Go(func() {
+			controller.claimSeries("ns", "rmm", newUID)
+			controller.resourcesMonitored.WithLabelValues("ns", "rmm").Set(1)
+		})
+		workers.Wait()
+
+		if got := testutil.CollectAndCount(controller.resourcesMonitored); got != 1 {
+			t.Fatalf("resources_monitored_info series = %d after the recreated monitor's add, want 1", got)
+		}
+	}
+}

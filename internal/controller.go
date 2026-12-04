@@ -105,7 +105,10 @@ type Controller struct {
 	// seriesOwners maps a monitor's namespace/name key to the UID whose series carry them. The series are labelled by
 	// name, so a monitor recreated under the same name shares them with the deleted one; the owner says whether the
 	// delete or the new monitor's add removes the old ones, whichever runs first, and even if the add fails.
-	seriesOwners             sync.Map
+	// seriesOwnersMu holds the owner check and the removal together, so a delete can't remove series an add claimed
+	// in between.
+	seriesOwnersMu           sync.Mutex
+	seriesOwners             map[string]types.UID
 	options                  *options.Options
 	globalCardinalityManager *GlobalCardinalityManager
 
