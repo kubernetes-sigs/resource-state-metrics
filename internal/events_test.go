@@ -993,3 +993,85 @@ func TestProcessAddOrUpdate_refusedBuildStopsItsReflectors(t *testing.T) {
 		t.Errorf("%d of %d watches open after the refused build, want only the installed build's", open, started)
 	}
 }
+
+// A delete, and an update that replaces the installed build, stop the build's reflectors: otherwise each leaves one
+// watch and goroutine per store running against the API server.
+func TestInstalledBuild_stoppedOnDeleteAndReplace(t *testing.T) {
+	t.Parallel()
+
+	uid := uuid.NewUUID()
+	controller := newBuildingController(t, rmm(uid))
+
+	var (
+		watchersMu sync.Mutex
+		watchers   []*watch.FakeWatcher
+	)
+
+	dynamicClient, ok := controller.dynamicClientset.(*dynamicfake.FakeDynamicClient)
+	if !ok {
+		t.Fatalf("dynamic client is a %T", controller.dynamicClientset)
+	}
+
+	dynamicClient.PrependWatchReactor("pods", func(clienttesting.Action) (bool, watch.Interface, error) {
+		watchersMu.Lock()
+		defer watchersMu.Unlock()
+
+		watcher := watch.NewFake()
+		watchers = append(watchers, watcher)
+
+		return true, watcher, nil
+	})
+	// open returns how many watches were started and how many of them are still open.
+	open := func() (int, int) {
+		watchersMu.Lock()
+		defer watchersMu.Unlock()
+
+		open := 0
+
+		for _, watcher := range watchers {
+			if !watcher.IsStopped() {
+				open++
+			}
+		}
+
+		return len(watchers), open
+	}
+	waitFor := func(started, stillOpen int, what string) {
+		t.Helper()
+
+		if err := wait.PollUntilContextTimeout(t.Context(), 10*time.Millisecond, 5*time.Second, true, func(context.Context) (bool, error) {
+			gotStarted, gotOpen := open()
+
+			return gotStarted == started && gotOpen == stillOpen, nil
+		}); err != nil {
+			gotStarted, gotOpen := open()
+			t.Fatalf("%s: %d watches started and %d open, want %d and %d", what, gotStarted, gotOpen, started, stillOpen)
+		}
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(func() {
+		cancel()
+		controller.cardinalityPasses.Wait()
+	})
+
+	emitted := make(chan struct{})
+	close(emitted)
+
+	if err := controller.processAddOrUpdate(ctx, withGeneration(rmm(uid, "f"), 1), emitted); err != nil {
+		t.Fatalf("add: %v", err)
+	}
+
+	waitFor(1, 1, "after the add")
+
+	if err := controller.processAddOrUpdate(ctx, withGeneration(rmm(uid, "f"), 2), emitted); err != nil {
+		t.Fatalf("update: %v", err)
+	}
+
+	// The update's build replaced the add's, so only its watch stays open.
+	waitFor(2, 1, "after the update")
+
+	controller.handleDelete("ns", "rmm", uid)
+
+	waitFor(2, 0, "after the delete")
+}

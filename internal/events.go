@@ -212,6 +212,12 @@ func (c *Controller) processDelete(namespace, name string, uid types.UID) {
 	defer c.seriesOwnersMu.Unlock()
 
 	c.stores.Delete(uid)
+
+	// Stop the build's reflectors, or each deleted monitor leaves one watch and goroutine per store running.
+	if monitor, ok := c.installed[uid]; ok && monitor.build != nil && monitor.build.stop != nil {
+		monitor.build.stop()
+	}
+
 	delete(c.installed, uid)
 	c.globalCardinalityManager.DeleteResource(uid)
 	c.globalCardinality.Set(float64(c.globalCardinalityManager.GetGlobalTotal()))
@@ -284,6 +290,11 @@ func (c *Controller) installBuild(namespace, name string, uid types.UID, built *
 	if !ok {
 		monitor = &installedMonitor{}
 		c.installed[uid] = monitor
+	}
+
+	// The replaced build's reflectors run on their own context, so they keep watching unless it is stopped.
+	if monitor.build != nil && monitor.build.stop != nil {
+		monitor.build.stop()
 	}
 
 	monitor.build = built
