@@ -499,16 +499,11 @@ func writeExpandedSamples(writeFunc func([]string, []string) error, labelKeys, l
 	return nil
 }
 
-// buildHeaders generates the header for the given family.
-// https://github.com/prometheus/OpenMetrics/blob/v1.0.0/specification/OpenMetrics.md#gauge:
-// "Even if they only ever go in one direction, they might still be gauges and not counters."
-//
-// For now, we treat all metrics as guages, unless their family name ends
-// with "_total", in which case we treat them as counters. This behavior will
-// be revised once Info and Stateset metric types are supported in
-// Prometheus.
 // kind deduces the OpenMetrics metric type from the family name.
 // A name ending with _total is treated as a counter; everything else is a gauge.
+// https://github.com/prometheus/OpenMetrics/blob/v1.0.0/specification/OpenMetrics.md#gauge:
+// "Even if they only ever go in one direction, they might still be gauges and not counters."
+// This will be revised once Info and Stateset metric types are supported in Prometheus.
 func (f *FamilyType) kind() MetricKind {
 	if strings.HasSuffix(f.Name, "_total") {
 		return MetricKindCounter
@@ -517,24 +512,14 @@ func (f *FamilyType) kind() MetricKind {
 	return MetricKindGauge
 }
 
+// buildHeaders generates the HELP and TYPE header lines for the family, with its help text escaped.
 func (f *FamilyType) buildHeaders() string {
 	header := strings.Builder{}
-	header.WriteString("# HELP " + kubeCustomResourcePrefix + f.Name + " " + escapeHelp(f.Help))
+	header.WriteString("# HELP " + kubeCustomResourcePrefix + f.Name + " " + valueEscaper.Replace(f.Help))
 	header.WriteString("\n")
 	header.WriteString("# TYPE " + kubeCustomResourcePrefix + f.Name + " " + string(f.kind()))
 
 	return header.String()
-}
-
-// helpEscaper escapes a HELP string: backslashes become "\\", newlines become "\n" and
-// double quotes become "\"". OpenMetrics, which the server prefers, requires all three,
-// and the Prometheus text format reads them back the same way. A single-pass replacer
-// performs non-overlapping replacements, so escaping order is not a concern.
-var helpEscaper = strings.NewReplacer("\\", `\\`, "\n", `\n`, `"`, `\"`)
-
-// escapeHelp escapes a HELP string for both the OpenMetrics and Prometheus text formats.
-func escapeHelp(s string) string {
-	return helpEscaper.Replace(s)
 }
 
 // buildPeripheralHeader returns headers for peripheral metrics like _created, if applicable.
