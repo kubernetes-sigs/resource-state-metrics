@@ -75,7 +75,8 @@ func (c *Controller) handleEvent(ctx context.Context, stores *sync.Map, event st
 
 	err = c.processEvent(ctx, stores, event, resource, emitDone)
 	if errors.Is(err, errReplaced) {
-		logger.V(4).Info("Skipping event for a replaced ResourceMetricsMonitor", "resource", klog.KObj(resource))
+		logger.V(2).Info("Skipping event for a replaced ResourceMetricsMonitor", "resource", klog.KObj(resource))
+		c.eventsProcessed.WithLabelValues(resource.GetNamespace(), resource.GetName(), event, "skipped").Inc()
 
 		return nil
 	}
@@ -146,12 +147,7 @@ func (c *Controller) processAddOrUpdate(ctx context.Context, stores *sync.Map, _
 		return errReplaced
 	}
 
-	stores.Delete(uid)
-	// The build sets the gauges again for the stores and families the spec has now. Clearing them first drops those of
-	// stores and families removed from the spec.
-	c.forgetMonitorGauges(namespace, name)
-
-	configurerInstance := newConfigurer(
+	built := newConfigurer(
 		c.dynamicClientset,
 		c.resourceDiscovery,
 		resource,
@@ -162,19 +158,18 @@ func (c *Controller) processAddOrUpdate(ctx context.Context, stores *sync.Map, _
 		*c.options.CardinalityWarningRatio,
 		time.Duration(*c.options.StarlarkTimeout)*time.Second,
 		*c.options.StarlarkMaxSteps,
-		c.duplicateStores,
-		c.duplicateFamilies,
-	)
+	).build(ctx)
 
-	configurerInstance.build(ctx, stores)
-	c.resourcesMonitored.WithLabelValues(namespace, name).Set(1)
+	if !c.installBuild(stores, namespace, name, uid, built) {
+		return errReplaced
+	}
 
 	// The goroutine waits for all store reflectors to complete their initial list (synced)
 	// so that cardinality is calculated with complete data rather than partial results.
 	// It then waits on emitDone to ensure emitSuccess has completed its status update
 	// before persistCardinalityStatus runs, preventing concurrent Get-Modify-Update
 	// cycles from overwriting each other's changes.
-	go func() {
+	c.cardinalityPasses.Go(func() {
 		_ = wait.PollUntilContextTimeout(ctx, cardinalityPollInterval, cardinalityPollTimeout, true, func(_ context.Context) (bool, error) {
 			storesI, ok := stores.Load(resource.GetUID())
 			if !ok {
@@ -197,10 +192,14 @@ func (c *Controller) processAddOrUpdate(ctx context.Context, stores *sync.Map, _
 
 		<-emitDone
 
+		if ctx.Err() != nil {
+			return
+		}
+
 		if err := c.updateCardinalityStatus(ctx, resource); err != nil {
 			klog.FromContext(ctx).Error(err, "failed to update cardinality status")
 		}
-	}()
+	})
 
 	return nil
 }
@@ -218,11 +217,24 @@ func (c *Controller) handleDelete(namespace, name string, uid types.UID) {
 }
 
 func (c *Controller) processDelete(stores *sync.Map, resource *v1alpha1.ResourceMetricsMonitor) {
-	stores.Delete(resource.GetUID())
-	c.globalCardinalityManager.DeleteResource(resource.GetUID())
+	namespace, name, uid := resource.GetNamespace(), resource.GetName(), resource.GetUID()
+
+	// Under seriesOwnersMu, so a cardinality pass of this monitor runs entirely before or after it, and an add that
+	// claimed the series since can't lose them.
+	c.seriesOwnersMu.Lock()
+	defer c.seriesOwnersMu.Unlock()
+
+	stores.Delete(uid)
+	c.globalCardinalityManager.DeleteResource(uid)
 	c.globalCardinality.Set(float64(c.globalCardinalityManager.GetGlobalTotal()))
 
-	c.releaseSeries(resource.GetNamespace(), resource.GetName(), resource.GetUID())
+	// The series are this monitor's only while it owns them; a monitor recreated under the same name may have claimed
+	// them already.
+	key := namespace + "/" + name
+	if owner, owned := c.seriesOwners[key]; owned && owner == uid {
+		delete(c.seriesOwners, key)
+		c.forgetMonitorSeries(namespace, name)
+	}
 }
 
 // monitorLister reads ResourceMetricsMonitors from the informer cache.
@@ -260,9 +272,10 @@ func (c *Controller) claimSeries(namespace, name string, uid types.UID) bool {
 	return true
 }
 
-// informerHas reports whether the informer cache holds uid under the monitor's name. It holds every monitor whose event
-// is being processed, so a mismatch means the monitor was replaced. Without an informer, as in unit tests, every UID
-// counts as current.
+// informerHas reports whether the informer cache holds uid under the monitor's name. The event came from the cache, so
+// a mismatch means the API server returned a different monitor under the name: a deleted monitor's event that ran late,
+// or a monitor newer than the cache, whose own add builds it once the informer catches up. Without an informer, as in
+// unit tests, every UID counts as current.
 func (c *Controller) informerHas(namespace, name string, uid types.UID) bool {
 	if c.rsmInformerFactory == nil {
 		return true
@@ -273,16 +286,61 @@ func (c *Controller) informerHas(namespace, name string, uid types.UID) bool {
 	return err == nil && current.GetUID() == uid
 }
 
-// releaseSeries removes a deleted monitor's series, unless a monitor recreated under the same name has claimed them.
-func (c *Controller) releaseSeries(namespace, name string, uid types.UID) {
+// installBuild installs a build's stores and duplicate gauges, unless a monitor recreated under the same name claimed
+// the series since this one did. It reports whether it installed them. All of the monitor's gauges are cleared first,
+// which drops those of stores and families removed from the spec; the cardinality pass sets the rest again.
+func (c *Controller) installBuild(stores *sync.Map, namespace, name string, uid types.UID, built builtMonitor) bool {
 	c.seriesOwnersMu.Lock()
 	defer c.seriesOwnersMu.Unlock()
 
-	key := namespace + "/" + name
-	if owner, owned := c.seriesOwners[key]; owned && owner == uid {
-		delete(c.seriesOwners, key)
-		c.forgetMonitorSeries(namespace, name)
+	if c.seriesOwners[namespace+"/"+name] != uid {
+		return false
 	}
+
+	stores.Store(uid, built.stores)
+	c.forgetMonitorGauges(namespace, name)
+
+	for key, count := range built.duplicateStores {
+		c.duplicateStores.WithLabelValues(namespace, name, key).Set(float64(count))
+	}
+
+	for family, count := range built.duplicateFamilies {
+		c.duplicateFamilies.WithLabelValues(namespace, name, family).Set(float64(count))
+	}
+
+	c.resourcesMonitored.WithLabelValues(namespace, name).Set(1)
+
+	return true
+}
+
+// whileCurrent runs write under seriesOwnersMu if uid still owns the monitor's series and measured are still its
+// installed stores, and reports whether it ran. A delete, a recreated monitor's claim and a newer build's install all
+// change one of those under the same lock.
+func (c *Controller) whileCurrent(namespace, name string, uid types.UID, measured []*StoreType, write func()) bool {
+	c.seriesOwnersMu.Lock()
+	defer c.seriesOwnersMu.Unlock()
+
+	if c.seriesOwners[namespace+"/"+name] != uid {
+		return false
+	}
+
+	installed, ok := c.stores.Load(uid)
+	if !ok {
+		return false
+	}
+
+	if current, _ := installed.([]*StoreType); !sameBuild(current, measured) {
+		return false
+	}
+
+	write()
+
+	return true
+}
+
+// sameBuild reports whether two store slices are the same build's.
+func sameBuild(a, b []*StoreType) bool {
+	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
 }
 
 // forgetMonitorSeries removes every series labelled with a monitor's namespace and name, whatever its other labels,
@@ -487,18 +545,27 @@ func (c *Controller) updateCardinalityStatus(ctx context.Context, resource *v1al
 
 	agg := c.aggregateStoreCardinality(stores, resource)
 
-	c.globalCardinalityManager.UpdateResource(resource.GetUID(), agg.totalCardinality)
+	// A pass of a build that a delete, a monitor recreated under the same name or a newer build has replaced records
+	// nothing: its counts would stay in the global total and on series that are no longer its.
+	recorded := c.whileCurrent(resource.GetNamespace(), resource.GetName(), resource.GetUID(), stores, func() {
+		c.globalCardinalityManager.UpdateResource(resource.GetUID(), agg.totalCardinality)
 
-	resourceViolations := c.globalCardinalityManager.CheckThresholds(resource.GetUID(), 0)
-	for i := range resourceViolations {
-		resourceViolations[i].RMMName = resource.GetName()
-		resourceViolations[i].RMMNamespace = resource.GetNamespace()
+		resourceViolations := c.globalCardinalityManager.CheckThresholds(resource.GetUID(), 0)
+		for i := range resourceViolations {
+			resourceViolations[i].RMMName = resource.GetName()
+			resourceViolations[i].RMMNamespace = resource.GetNamespace()
+		}
+
+		agg.violations = append(agg.violations, resourceViolations...)
+
+		c.updateCardinalityMetrics(resource, agg)
+		c.recordCardinalityViolations(resource, agg.violations)
+	})
+	if !recorded {
+		logger.V(4).Info("Skipping cardinality status of a replaced build", "resource", kObj)
+
+		return nil
 	}
-
-	agg.violations = append(agg.violations, resourceViolations...)
-
-	c.updateCardinalityMetrics(resource, agg)
-	c.recordCardinalityViolations(resource, agg.violations)
 
 	return c.persistCardinalityStatus(ctx, resource, agg)
 }
@@ -525,6 +592,11 @@ func (c *Controller) persistCardinalityStatus(ctx context.Context, resource *v1a
 		Get(ctx, resource.GetName(), metav1.GetOptions{})
 	if err != nil {
 		return fmt.Errorf("failed to get %s: %w", kObj, err)
+	}
+
+	// The name may belong to a monitor recreated since; this status describes the deleted one.
+	if gotResource.GetUID() != resource.GetUID() {
+		return nil
 	}
 
 	gotResource.Status.Cardinality = &v1alpha1.CardinalityStatus{

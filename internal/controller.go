@@ -107,8 +107,10 @@ type Controller struct {
 	// delete or the new monitor's add removes the old ones, whichever runs first, and even if the add fails.
 	// seriesOwnersMu holds the owner check and the removal together, so a delete can't remove series an add claimed
 	// in between.
-	seriesOwnersMu           sync.Mutex
-	seriesOwners             map[string]types.UID
+	seriesOwnersMu sync.Mutex
+	seriesOwners   map[string]types.UID
+	// cardinalityPasses tracks the cardinality goroutines builds start, so tests can wait for them.
+	cardinalityPasses        sync.WaitGroup
 	options                  *options.Options
 	globalCardinalityManager *GlobalCardinalityManager
 
