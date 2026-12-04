@@ -132,7 +132,9 @@ func (c *Controller) processEvent(ctx context.Context, stores *sync.Map, event s
 }
 
 func (c *Controller) processAddOrUpdate(ctx context.Context, stores *sync.Map, _ string, resource *v1alpha1.ResourceMetricsMonitor, emitDone <-chan struct{}) error {
-	stores.Delete(resource.GetUID())
+	// The new stores get a context of their own, so their reflectors stop when they are replaced or the monitor is
+	// deleted, and not only when the controller stops.
+	ctx, cancel := context.WithCancel(ctx)
 
 	configurerInstance := newConfigurer(
 		c.dynamicClientset,
@@ -149,7 +151,13 @@ func (c *Controller) processAddOrUpdate(ctx context.Context, stores *sync.Map, _
 		c.duplicateFamilies,
 	)
 
-	configurerInstance.build(ctx, stores)
+	built := configurerInstance.build(ctx)
+	if !c.storeInstalls.install(stores, resource.GetUID(), resource.GetGeneration(), built, cancel) {
+		klog.FromContext(ctx).V(1).Info("Discarding stores built from an older spec", "resource", klog.KObj(resource), "generation", resource.GetGeneration())
+
+		return nil
+	}
+
 	c.resourcesMonitored.WithLabelValues(resource.GetNamespace(), resource.GetName()).Set(1)
 
 	// The goroutine waits for all store reflectors to complete their initial list (synced)
@@ -159,17 +167,11 @@ func (c *Controller) processAddOrUpdate(ctx context.Context, stores *sync.Map, _
 	// cycles from overwriting each other's changes.
 	go func() {
 		_ = wait.PollUntilContextTimeout(ctx, cardinalityPollInterval, cardinalityPollTimeout, true, func(_ context.Context) (bool, error) {
-			storesI, ok := stores.Load(resource.GetUID())
-			if !ok {
+			if len(built) == 0 {
 				return false, nil
 			}
 
-			storesList, ok := storesI.([]*StoreType)
-			if !ok || len(storesList) == 0 {
-				return false, nil
-			}
-
-			for _, store := range storesList {
+			for _, store := range built {
 				if !store.IsSynced() {
 					return false, nil
 				}
@@ -178,7 +180,15 @@ func (c *Controller) processAddOrUpdate(ctx context.Context, stores *sync.Map, _
 			return true, nil
 		})
 
-		<-emitDone
+		select {
+		case <-emitDone:
+		case <-ctx.Done():
+		}
+
+		// The monitor was updated again or deleted while this waited, so these stores are gone.
+		if ctx.Err() != nil {
+			return
+		}
 
 		if err := c.updateCardinalityStatus(ctx, resource); err != nil {
 			klog.FromContext(ctx).Error(err, "failed to update cardinality status")
@@ -189,7 +199,7 @@ func (c *Controller) processAddOrUpdate(ctx context.Context, stores *sync.Map, _
 }
 
 func (c *Controller) processDelete(stores *sync.Map, resource *v1alpha1.ResourceMetricsMonitor) error {
-	stores.Delete(resource.GetUID())
+	c.storeInstalls.remove(stores, resource.GetUID())
 	c.resourcesMonitored.DeleteLabelValues(resource.GetNamespace(), resource.GetName())
 	c.evaluations.forget(resource.GetNamespace(), resource.GetName())
 
