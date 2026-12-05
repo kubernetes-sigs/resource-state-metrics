@@ -191,6 +191,16 @@ func (f *FamilyType) buildMetricString(unstructured *unstructured.Unstructured) 
 				continue
 			}
 
+			if len(expandedValues) > 1 && len(labels.expanded) == 0 && labels.nonScalar {
+				// No label has list items to pair with these values, so every sample would get the same labels. Before
+				// #160, a list or map label with no items to expand also gave no samples here, so this skips them too.
+				// When no label's value is a list or a map, one sample per value is still written, as before.
+				logger.V(1).Info("skipping samples, every value would get the same labels", "value", metric.valueExpr, "valueCount", len(expandedValues))
+				putBuilder(metricRawBuilder)
+
+				continue
+			}
+
 			if len(expandedValues) > 0 {
 				labels.expanded[expandedValueSentinel] = expandedValues
 			}
