@@ -183,8 +183,9 @@ func labelPrefixBuiltin(_ *starlark.Thread, _ *starlark.Builtin, args starlark.T
 			return nil, fmt.Errorf("label key must be a string, got %s", item[0].Type())
 		}
 
-		sanitized := metricutil.SanitizeLabelKey(string(key))
-		if err := result.SetKey(starlark.String(prefix+sanitized), item[1]); err != nil {
+		// Sanitize the whole name, so a prefix keeps a key's leading digit valid without another underscore.
+		sanitized := metricutil.SanitizeLabelKey(prefix + string(key))
+		if err := result.SetKey(starlark.String(sanitized), item[1]); err != nil {
 			return nil, err
 		}
 	}

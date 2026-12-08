@@ -42,13 +42,13 @@ var labelNameCases = []struct {
 	{key: "app.kubernetes.io/name", want: "app_kubernetes_io_name", wantPrefixed: "label_app_kubernetes_io_name"},
 	{key: "foo-bar", want: "foo_bar", wantPrefixed: "label_foo_bar"},
 	{key: "key1", want: "key_1", wantPrefixed: "label_key_1"},
-	{key: "9invalid", want: "_9_invalid", wantPrefixed: "label__9_invalid"},
-	{key: "123foo", want: "_123_foo", wantPrefixed: "label__123_foo"},
-	{key: "9", want: "_9", wantPrefixed: "label__9"},
-	{key: "123", want: "_123", wantPrefixed: "label__123"},
+	{key: "9invalid", want: "_9_invalid", wantPrefixed: "label_9_invalid"},
+	{key: "123foo", want: "_123_foo", wantPrefixed: "label_123_foo"},
+	{key: "9", want: "_9", wantPrefixed: "label_9"},
+	{key: "123", want: "_123", wantPrefixed: "label_123"},
 	{key: "_9invalid", want: "_9_invalid", wantPrefixed: "label__9_invalid"},
 	{key: "é9", want: "_9", wantPrefixed: "label__9"},
-	{key: "9éX", want: "_9_x", wantPrefixed: "label__9_x"},
+	{key: "9éX", want: "_9_x", wantPrefixed: "label_9_x"},
 	{key: "９foo", want: "_foo", wantPrefixed: "label__foo"},
 }
 

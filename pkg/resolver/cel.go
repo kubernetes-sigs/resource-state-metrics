@@ -264,12 +264,13 @@ func labelPrefixBinding(lhs, rhs ref.Val) ref.Val {
 	result := make(map[string]string)
 
 	for k, v := range labels {
-		sanitized := metricutil.SanitizeLabelKey(k)
+		// Sanitize the whole name, so a prefix keeps a key's leading digit valid without another underscore.
+		sanitized := metricutil.SanitizeLabelKey(prefix + k)
 
 		if vs, ok := v.(string); ok {
-			result[prefix+sanitized] = vs
+			result[sanitized] = vs
 		} else {
-			result[prefix+sanitized] = fmt.Sprintf("%v", v)
+			result[sanitized] = fmt.Sprintf("%v", v)
 		}
 	}
 
