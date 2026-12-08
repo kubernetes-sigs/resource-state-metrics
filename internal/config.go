@@ -47,6 +47,13 @@ type builtMonitor struct {
 	stop context.CancelFunc
 }
 
+// stopReflectors stops the build's reflectors, if it started any.
+func (b *builtMonitor) stopReflectors() {
+	if b.stop != nil {
+		b.stop()
+	}
+}
+
 // configurer knows how to work with RMM configurations.
 type configurer struct {
 	configuration              v1alpha1.Configuration
