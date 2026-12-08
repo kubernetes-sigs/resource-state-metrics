@@ -212,10 +212,7 @@ func (ct *CardinalityTracker) CheckThresholds() []ThresholdViolation {
 	if ct.storeThreshold > 0 {
 		ratio := float64(ct.storeTotal) / float64(ct.storeThreshold)
 		if ratio > 1.0 {
-			for family := range ct.perFamily {
-				ct.cutoffFamilies[family] = true
-			}
-
+			// The loop above has already cut off every family through storeOver.
 			violations = append(violations, ThresholdViolation{
 				Level:     ThresholdLevelStore,
 				Name:      "store",

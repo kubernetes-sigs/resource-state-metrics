@@ -26,6 +26,7 @@ func TestCardinalityTracker_UpdateDeleteAndTotals(t *testing.T) {
 
 	assertEqual(t, "GetStoreThreshold()", tracker.GetStoreThreshold(), int64(100))
 	assertEqual(t, "GetFamilyThreshold(foo)", tracker.GetFamilyThreshold("foo"), int64(50))
+	assertEqual(t, "GetAllFamilyThresholds()[foo]", tracker.GetAllFamilyThresholds()["foo"], int64(50))
 
 	tracker.Update("uid-1", map[string]int64{"foo": 3, "bar": 2})
 	tracker.Update("uid-2", map[string]int64{"foo": 1})
@@ -47,9 +48,19 @@ func TestCardinalityTracker_UpdateDeleteAndTotals(t *testing.T) {
 	assertEqual(t, "GetStoreTotal() after delete", tracker.GetStoreTotal(), int64(1))
 	assertEqual(t, "GetFamilyCardinality(foo) after delete", tracker.GetFamilyCardinality("foo"), int64(1))
 
+	// A repeated delete event must not subtract the counts again.
+	tracker.Delete("uid-2")
+
+	assertEqual(t, "GetStoreTotal() after second delete", tracker.GetStoreTotal(), int64(1))
+	assertEqual(t, "GetFamilyCardinality(foo) after second delete", tracker.GetFamilyCardinality("foo"), int64(1))
+
+	tracker.SetFamilyCutoff("foo", true)
 	tracker.Reset()
 
 	assertEqual(t, "GetStoreTotal() after reset", tracker.GetStoreTotal(), int64(0))
+	assertEqual(t, "GetFamilyCardinality(foo) after reset", tracker.GetFamilyCardinality("foo"), int64(0))
+	assertEqual(t, "IsFamilyCutoff(foo) after reset", tracker.IsFamilyCutoff("foo"), false)
+	assertEqual(t, "len(GetCutoffFamilies()) after reset", len(tracker.GetCutoffFamilies()), 0)
 }
 
 func TestCardinalityTracker_CheckThresholds(t *testing.T) {
@@ -65,17 +76,17 @@ func TestCardinalityTracker_CheckThresholds(t *testing.T) {
 
 	// Warning band for family (>= 0.8, <= 1.0).
 	tracker.Update("uid-1", map[string]int64{"foo": 8})
-	wantViolation(t, tracker.CheckThresholds(), ThresholdLevelFamily, SeverityWarning)
+	wantViolation(t, tracker.CheckThresholds(), familyViolation("foo", 8, 10, SeverityWarning))
 	assertEqual(t, "IsFamilyCutoff(foo)", tracker.IsFamilyCutoff("foo"), false)
 
 	// Exactly 100% is still a warning. Cutoff starts only above the threshold.
 	tracker.Update("uid-1", map[string]int64{"foo": 10})
-	wantViolation(t, tracker.CheckThresholds(), ThresholdLevelFamily, SeverityWarning)
+	wantViolation(t, tracker.CheckThresholds(), familyViolation("foo", 10, 10, SeverityWarning))
 	assertEqual(t, "IsFamilyCutoff(foo) at threshold", tracker.IsFamilyCutoff("foo"), false)
 
 	// Family cutoff (> 100%).
 	tracker.Update("uid-1", map[string]int64{"foo": 11})
-	wantViolation(t, tracker.CheckThresholds(), ThresholdLevelFamily, SeverityCutoff)
+	wantViolation(t, tracker.CheckThresholds(), familyViolation("foo", 11, 10, SeverityCutoff))
 	assertEqual(t, "IsFamilyCutoff(foo)", tracker.IsFamilyCutoff("foo"), true)
 
 	cutoffs := tracker.GetCutoffFamilies()
@@ -92,7 +103,7 @@ func TestCardinalityTracker_StoreWarning(t *testing.T) {
 	for _, total := range []int64{8, 10} {
 		tracker.Update("uid-1", map[string]int64{"foo": total})
 
-		wantViolation(t, tracker.CheckThresholds(), ThresholdLevelStore, SeverityWarning)
+		wantViolation(t, tracker.CheckThresholds(), storeViolation(total, 10, SeverityWarning))
 		assertEqual(t, "IsFamilyCutoff(foo)", tracker.IsFamilyCutoff("foo"), false)
 	}
 }
@@ -105,16 +116,13 @@ func TestCardinalityTracker_StoreCutoffMarksAllFamilies(t *testing.T) {
 	// empty has no samples of its own. The store total still comes from foo and bar.
 	tracker.Update("uid-1", map[string]int64{"foo": 5, "bar": 6, "empty": 0})
 
-	wantViolation(t, tracker.CheckThresholds(), ThresholdLevelStore, SeverityCutoff)
+	wantViolation(t, tracker.CheckThresholds(), storeViolation(11, 10, SeverityCutoff))
 	assertEqual(t, "IsFamilyCutoff(foo)", tracker.IsFamilyCutoff("foo"), true)
 	assertEqual(t, "IsFamilyCutoff(bar)", tracker.IsFamilyCutoff("bar"), true)
 	assertEqual(t, "IsFamilyCutoff(empty)", tracker.IsFamilyCutoff("empty"), true)
 
 	tracker.SetFamilyCutoff("foo", false)
 	assertEqual(t, "IsFamilyCutoff(foo)", tracker.IsFamilyCutoff("foo"), false)
-
-	thresholds := tracker.GetAllFamilyThresholds()
-	assertEqual(t, "GetAllFamilyThresholds()[foo]", thresholds["foo"], int64(1000))
 }
 
 func assertEqual[T comparable](t *testing.T, what string, got, want T) {
@@ -125,13 +133,21 @@ func assertEqual[T comparable](t *testing.T, what string, got, want T) {
 	}
 }
 
-// wantViolation fails unless violations holds exactly one violation at level with severity, and returns it.
-func wantViolation(t *testing.T, violations []ThresholdViolation, level ThresholdLevel, severity ViolationSeverity) ThresholdViolation {
+// wantViolation fails unless violations holds exactly the one violation want.
+func wantViolation(t *testing.T, violations []ThresholdViolation, want ThresholdViolation) {
 	t.Helper()
 
-	if len(violations) != 1 || violations[0].Level != level || violations[0].Severity != severity {
-		t.Fatalf("violations = %#v, want one %s %s violation", violations, level, severity)
+	if len(violations) != 1 || violations[0] != want {
+		t.Fatalf("violations = %#v, want [%#v]", violations, want)
 	}
+}
 
-	return violations[0]
+// familyViolation is the violation CheckThresholds reports for a family.
+func familyViolation(family string, current, threshold int64, severity ViolationSeverity) ThresholdViolation {
+	return ThresholdViolation{Level: ThresholdLevelFamily, Name: family, Current: current, Threshold: threshold, Severity: severity}
+}
+
+// storeViolation is the violation CheckThresholds reports for the store.
+func storeViolation(current, threshold int64, severity ViolationSeverity) ThresholdViolation {
+	return ThresholdViolation{Level: ThresholdLevelStore, Name: "store", Current: current, Threshold: threshold, Severity: severity}
 }
