@@ -41,11 +41,23 @@ func TestGlobalCardinalityManager_UpdateDeleteAndGetters(t *testing.T) {
 	assertEqual(t, "GetAllResourceCardinalities()[rmm-1]", all["rmm-1"], int64(20))
 	assertEqual(t, "GetAllResourceCardinalities()[rmm-2]", all["rmm-2"], int64(15))
 
+	manager.SetResourceCutoff("rmm-2", true)
 	manager.DeleteResource("rmm-2")
 
 	assertEqual(t, "GetGlobalTotal() after delete", manager.GetGlobalTotal(), int64(20))
 	_, ok := manager.GetAllResourceCardinalities()["rmm-2"]
 	assertEqual(t, "deleted resource still present", ok, false)
+	assertEqual(t, "IsResourceCutoff(rmm-2) after delete", manager.IsResourceCutoff("rmm-2"), false)
+}
+
+// resourceViolation is the violation CheckThresholds reports for one resource.
+func resourceViolation(current, threshold int64, severity ViolationSeverity) ThresholdViolation {
+	return ThresholdViolation{Level: ThresholdLevelResource, Name: "resource", Current: current, Threshold: threshold, Severity: severity}
+}
+
+// globalViolation is the violation CheckThresholds reports for the global total.
+func globalViolation(current, threshold int64, severity ViolationSeverity) ThresholdViolation {
+	return ThresholdViolation{Level: ThresholdLevelGlobal, Name: "global", Current: current, Threshold: threshold, Severity: severity}
 }
 
 func TestGlobalCardinalityManager_CheckThresholds(t *testing.T) {
@@ -58,22 +70,21 @@ func TestGlobalCardinalityManager_CheckThresholds(t *testing.T) {
 	assertEqual(t, "len(CheckThresholds()) below warning", len(manager.CheckThresholds("rmm-1", 0)), 0)
 
 	manager.UpdateResource("rmm-1", 8)
-	wantViolation(t, manager.CheckThresholds("rmm-1", 0), ThresholdLevelResource, SeverityWarning)
+	wantViolation(t, manager.CheckThresholds("rmm-1", 0), resourceViolation(8, 10, SeverityWarning))
 	assertEqual(t, "IsResourceCutoff(rmm-1)", manager.IsResourceCutoff("rmm-1"), false)
 
 	// Exactly 100% is still a warning. Cutoff starts only above the threshold.
 	manager.UpdateResource("rmm-1", 10)
-	wantViolation(t, manager.CheckThresholds("rmm-1", 0), ThresholdLevelResource, SeverityWarning)
+	wantViolation(t, manager.CheckThresholds("rmm-1", 0), resourceViolation(10, 10, SeverityWarning))
 	assertEqual(t, "IsResourceCutoff(rmm-1) at threshold", manager.IsResourceCutoff("rmm-1"), false)
 
 	manager.UpdateResource("rmm-1", 11)
-	wantViolation(t, manager.CheckThresholds("rmm-1", 0), ThresholdLevelResource, SeverityCutoff)
+	wantViolation(t, manager.CheckThresholds("rmm-1", 0), resourceViolation(11, 10, SeverityCutoff))
 	assertEqual(t, "IsResourceCutoff(rmm-1)", manager.IsResourceCutoff("rmm-1"), true)
 
 	// Per-resource override threshold.
 	manager.UpdateResource("rmm-1", 5)
-	got := wantViolation(t, manager.CheckThresholds("rmm-1", 4), ThresholdLevelResource, SeverityCutoff)
-	assertEqual(t, "Threshold", got.Threshold, int64(4))
+	wantViolation(t, manager.CheckThresholds("rmm-1", 4), resourceViolation(5, 4, SeverityCutoff))
 }
 
 func TestGlobalCardinalityManager_GlobalWarning(t *testing.T) {
@@ -84,7 +95,7 @@ func TestGlobalCardinalityManager_GlobalWarning(t *testing.T) {
 	for _, total := range []int64{8, 10} {
 		manager.UpdateResource("rmm-1", total)
 
-		wantViolation(t, manager.CheckThresholds("rmm-1", 0), ThresholdLevelGlobal, SeverityWarning)
+		wantViolation(t, manager.CheckThresholds("rmm-1", 0), globalViolation(total, 10, SeverityWarning))
 		assertEqual(t, "IsResourceCutoff(rmm-1)", manager.IsResourceCutoff("rmm-1"), false)
 	}
 }
@@ -96,7 +107,7 @@ func TestGlobalCardinalityManager_GlobalCutoffMarksAllResources(t *testing.T) {
 	manager.UpdateResource("rmm-1", 6)
 	manager.UpdateResource("rmm-2", 5)
 
-	wantViolation(t, manager.CheckThresholds("rmm-1", 0), ThresholdLevelGlobal, SeverityCutoff)
+	wantViolation(t, manager.CheckThresholds("rmm-1", 0), globalViolation(11, 10, SeverityCutoff))
 	assertEqual(t, "IsResourceCutoff(rmm-1)", manager.IsResourceCutoff("rmm-1"), true)
 	assertEqual(t, "IsResourceCutoff(rmm-2)", manager.IsResourceCutoff("rmm-2"), true)
 
