@@ -372,6 +372,23 @@ func waitForLabels(t *testing.T, collector prometheus.Collector, label string, w
 	}
 }
 
+// startProcessing returns a context to run processAddOrUpdate on and an emitDone that is already closed. When the test
+// ends it cancels the context and waits for the cardinality passes the builds started.
+func startProcessing(t *testing.T, controller *Controller) (context.Context, <-chan struct{}) {
+	t.Helper()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(func() {
+		cancel()
+		controller.cardinalityPasses.Wait()
+	})
+
+	emitted := make(chan struct{})
+	close(emitted)
+
+	return ctx, emitted
+}
+
 // withGeneration sets a monitor's spec generation, which the fake API server leaves alone.
 func withGeneration(monitor *v1alpha1.ResourceMetricsMonitor, generation int64) *v1alpha1.ResourceMetricsMonitor {
 	monitor.SetGeneration(generation)
@@ -388,14 +405,7 @@ func TestProcessAddOrUpdate(t *testing.T) {
 	uid, replacedUID := uuid.NewUUID(), uuid.NewUUID()
 	controller := newBuildingController(t, rmm(uid))
 
-	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(func() {
-		cancel()
-		controller.cardinalityPasses.Wait()
-	})
-
-	emitted := make(chan struct{})
-	close(emitted)
+	ctx, emitted := startProcessing(t, controller)
 
 	process := func(monitor *v1alpha1.ResourceMetricsMonitor) error {
 		return controller.processAddOrUpdate(ctx, monitor, emitted)
@@ -943,14 +953,7 @@ func TestProcessAddOrUpdate_refusedBuildStopsItsReflectors(t *testing.T) {
 
 	watches := countWatches(t, controller)
 
-	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(func() {
-		cancel()
-		controller.cardinalityPasses.Wait()
-	})
-
-	emitted := make(chan struct{})
-	close(emitted)
+	ctx, emitted := startProcessing(t, controller)
 
 	if err := controller.processAddOrUpdate(ctx, withGeneration(rmm(uid, "f"), 3), emitted); err != nil {
 		t.Fatalf("update from generation 3: %v", err)
@@ -984,14 +987,7 @@ func TestInstalledBuild_stoppedOnDeleteAndReplace(t *testing.T) {
 
 	watches := countWatches(t, controller)
 
-	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(func() {
-		cancel()
-		controller.cardinalityPasses.Wait()
-	})
-
-	emitted := make(chan struct{})
-	close(emitted)
+	ctx, emitted := startProcessing(t, controller)
 
 	if err := controller.processAddOrUpdate(ctx, withGeneration(rmm(uid, "f"), 1), emitted); err != nil {
 		t.Fatalf("add: %v", err)
@@ -1020,14 +1016,7 @@ func TestClaimSeries_recreatedMonitorDropsTheOldBuild(t *testing.T) {
 	controller := newBuildingController(t, rmm(oldUID))
 	watches := countWatches(t, controller)
 
-	ctx, cancel := context.WithCancel(t.Context())
-	t.Cleanup(func() {
-		cancel()
-		controller.cardinalityPasses.Wait()
-	})
-
-	emitted := make(chan struct{})
-	close(emitted)
+	ctx, emitted := startProcessing(t, controller)
 
 	if err := controller.processAddOrUpdate(ctx, rmm(oldUID, "f"), emitted); err != nil {
 		t.Fatalf("old monitor's add: %v", err)

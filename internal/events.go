@@ -162,15 +162,16 @@ func (c *Controller) processAddOrUpdate(ctx context.Context, resource *v1alpha1.
 	built.stop = stopBuild
 
 	if err := c.installBuild(namespace, name, uid, built); err != nil {
-		built.stop()
+		built.stopReflectors()
 
 		return err
 	}
 
 	// The pass waits until the stores have listed, so it counts complete data, and until emitSuccess has written the
-	// status, so their status updates don't overwrite each other.
+	// status, so their status updates don't overwrite each other. It waits on buildCtx, so a build that is dropped or
+	// replaced before its stores list ends its pass at once instead of polling stores that will never sync.
 	c.cardinalityPasses.Go(func() {
-		_ = wait.PollUntilContextTimeout(ctx, c.cardinalityPollInterval, c.cardinalityPollTimeout, true, func(_ context.Context) (bool, error) {
+		_ = wait.PollUntilContextTimeout(buildCtx, c.cardinalityPollInterval, c.cardinalityPollTimeout, true, func(_ context.Context) (bool, error) {
 			if len(built.stores) == 0 {
 				return false, nil
 			}
@@ -186,7 +187,7 @@ func (c *Controller) processAddOrUpdate(ctx context.Context, resource *v1alpha1.
 
 		<-emitDone
 
-		if ctx.Err() != nil {
+		if buildCtx.Err() != nil {
 			return
 		}
 
@@ -228,8 +229,8 @@ func (c *Controller) dropBuild(uid types.UID) {
 	c.stores.Delete(uid)
 
 	// Stop the build's reflectors, or each dropped build leaves one watch and goroutine per store running.
-	if monitor, ok := c.installed[uid]; ok && monitor.build != nil && monitor.build.stop != nil {
-		monitor.build.stop()
+	if monitor, ok := c.installed[uid]; ok {
+		monitor.build.stopReflectors()
 	}
 
 	delete(c.installed, uid)
@@ -304,8 +305,8 @@ func (c *Controller) installBuild(namespace, name string, uid types.UID, built *
 	}
 
 	// The replaced build's reflectors run on their own context, so they keep watching unless it is stopped.
-	if monitor.build != nil && monitor.build.stop != nil {
-		monitor.build.stop()
+	if monitor.build != nil {
+		monitor.build.stopReflectors()
 	}
 
 	monitor.build = built
@@ -569,12 +570,6 @@ func hasThresholdExceeded(violations []ThresholdViolation) bool {
 func (c *Controller) updateCardinalityStatus(ctx context.Context, resource *v1alpha1.ResourceMetricsMonitor, built *builtMonitor) error {
 	logger := klog.FromContext(ctx)
 	kObj := klog.KObj(resource).String()
-
-	if !c.isCurrent(resource.GetNamespace(), resource.GetName(), resource.GetUID(), built) {
-		logger.V(4).Info("Skipping cardinality status of a replaced build", "resource", kObj)
-
-		return nil
-	}
 
 	agg := c.aggregateStoreCardinality(built.stores, resource)
 
