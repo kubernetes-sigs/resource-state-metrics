@@ -161,7 +161,9 @@ func (f *FamilyType) expressionResolver(metricResolver v1alpha1.ResolverType) (v
 			timeout = time.Duration(resolver.CELDefaultTimeout) * time.Second
 		}
 
-		return kind, resolver.NewCELResolver(f.logger, costLimit, timeout, f.evaluations.celCounter(), f.managedRMMNamespace, f.managedRMMName, f.Name), nil
+		// The resolver's own counter is only for its old Resolve, which isn't called here: Compile's evaluations are
+		// counted through f.evaluations, whose gate a raw counter would bypass.
+		return kind, resolver.NewCELResolver(f.logger, costLimit, timeout, nil, f.managedRMMNamespace, f.managedRMMName, f.Name), nil
 	case v1alpha1.ResolverTypeStarlark:
 		return kind, nil, fmt.Errorf("starlark resolver requires starlark config in family %q", f.Name)
 	default:

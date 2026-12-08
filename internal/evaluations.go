@@ -198,12 +198,3 @@ func (c *evaluationCounters) forget(namespace, name string) {
 	c.failures.DeletePartialMatch(monitor)
 	c.cel.DeletePartialMatch(monitor)
 }
-
-// celCounter returns the deprecated CEL counter for the CEL resolver's old Resolve, or nil.
-func (c *evaluationCounters) celCounter() *prometheus.CounterVec {
-	if c == nil {
-		return nil
-	}
-
-	return c.cel
-}
