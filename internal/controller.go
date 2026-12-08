@@ -109,6 +109,8 @@ type Controller struct {
 	seriesOwnersMu sync.Mutex
 	seriesOwners   map[string]types.UID
 	installed      map[types.UID]*installedMonitor
+	// evaluationGates holds, for each monitor that owns its series, the gate its builds count evaluations through.
+	evaluationGates map[types.UID]*evaluationGate
 	// cardinalityPasses tracks the cardinality goroutines builds start, so tests can wait for them.
 	cardinalityPasses sync.WaitGroup
 	// cardinalityPollInterval and cardinalityPollTimeout pace a pass's wait for its stores to sync.
@@ -159,6 +161,7 @@ func NewController(
 		options:                 options,
 		seriesOwners:            map[string]types.UID{},
 		installed:               map[types.UID]*installedMonitor{},
+		evaluationGates:         map[types.UID]*evaluationGate{},
 		cardinalityPollInterval: defaultCardinalityPollInterval,
 		cardinalityPollTimeout:  defaultCardinalityPollTimeout,
 		globalCardinalityManager: NewGlobalCardinalityManager(

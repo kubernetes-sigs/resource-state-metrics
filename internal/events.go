@@ -140,7 +140,8 @@ func (c *Controller) processEvent(ctx context.Context, event string, resource *v
 func (c *Controller) processAddOrUpdate(ctx context.Context, resource *v1alpha1.ResourceMetricsMonitor, emitDone <-chan struct{}) error {
 	namespace, name, uid := resource.GetNamespace(), resource.GetName(), resource.GetUID()
 
-	if !c.claimSeries(namespace, name, uid) {
+	gate := c.claimSeries(namespace, name, uid)
+	if gate == nil {
 		return errReplaced
 	}
 
@@ -153,7 +154,7 @@ func (c *Controller) processAddOrUpdate(ctx context.Context, resource *v1alpha1.
 		resource,
 		*c.options.CELCostLimit,
 		time.Duration(*c.options.CELTimeout)*time.Second,
-		c.evaluations,
+		c.evaluations.gated(gate),
 		*c.options.ResourceCardinalityDefault,
 		*c.options.CardinalityWarningRatio,
 		time.Duration(*c.options.StarlarkTimeout)*time.Second,
@@ -223,10 +224,16 @@ func (c *Controller) processDelete(namespace, name string, uid types.UID) {
 	}
 }
 
-// dropBuild stops serving a monitor's installed build, stops its reflectors and removes its global cardinality. The
-// caller holds seriesOwnersMu.
+// dropBuild stops serving a deleted or replaced monitor's installed build, stops its reflectors, stops counting the
+// evaluations of all its builds and removes its global cardinality. The caller holds seriesOwnersMu and forgets the
+// monitor's series afterwards, which its builds can then no longer bring back.
 func (c *Controller) dropBuild(uid types.UID) {
 	c.stores.Delete(uid)
+
+	if gate := c.evaluationGates[uid]; gate != nil {
+		gate.close()
+		delete(c.evaluationGates, uid)
+	}
 
 	// Stop the build's reflectors, or each dropped build leaves one watch and goroutine per store running.
 	if monitor, ok := c.installed[uid]; ok {
@@ -259,14 +266,14 @@ type installedMonitor struct {
 }
 
 // claimSeries makes uid the owner of the monitor's series, unless the informer has a different UID under the name, and
-// reports whether it did. A deleted monitor's series still owned under the name are removed first, counters included,
-// so the new monitor starts clean.
-func (c *Controller) claimSeries(namespace, name string, uid types.UID) bool {
+// returns the gate its builds count evaluations through, or nil if it didn't claim them. A deleted monitor's series
+// still owned under the name are removed first, counters included, so the new monitor starts clean.
+func (c *Controller) claimSeries(namespace, name string, uid types.UID) *evaluationGate {
 	c.seriesOwnersMu.Lock()
 	defer c.seriesOwnersMu.Unlock()
 
 	if current, err := c.monitorLister().ResourceMetricsMonitors(namespace).Get(name); err != nil || current.GetUID() != uid {
-		return false
+		return nil
 	}
 
 	key := namespace + "/" + name
@@ -279,7 +286,13 @@ func (c *Controller) claimSeries(namespace, name string, uid types.UID) bool {
 
 	c.seriesOwners[key] = uid
 
-	return true
+	gate := c.evaluationGates[uid]
+	if gate == nil {
+		gate = &evaluationGate{}
+		c.evaluationGates[uid] = gate
+	}
+
+	return gate
 }
 
 // installBuild installs a build's stores and duplicate gauges. It refuses with errReplaced if a monitor recreated
