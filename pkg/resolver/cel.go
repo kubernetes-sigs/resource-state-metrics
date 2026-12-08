@@ -20,6 +20,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -240,6 +242,8 @@ func quantityBinding(arg ref.Val) ref.Val {
 // sanitized: non-alphanumeric characters (except _) are replaced with _.
 // For e.g., `labelPrefix({"app": "test", "env/type": "prod"}, "label_")`
 // returns `{"label_app": "test", "label_env_type": "prod"}`.
+// When keys sanitize to the same name, the last key in sorted order wins, so
+// the result is the same on every evaluation.
 func labelPrefixBinding(lhs, rhs ref.Val) ref.Val {
 	labels, ok := lhs.Value().(map[string]any)
 	if !ok {
@@ -263,7 +267,8 @@ func labelPrefixBinding(lhs, rhs ref.Val) ref.Val {
 
 	result := make(map[string]string)
 
-	for k, v := range labels {
+	for _, k := range slices.Sorted(maps.Keys(labels)) {
+		v := labels[k]
 		// Sanitize the whole name, so a prefix keeps a key's leading digit valid without another underscore.
 		sanitized := metricutil.SanitizeLabelKey(prefix + k)
 

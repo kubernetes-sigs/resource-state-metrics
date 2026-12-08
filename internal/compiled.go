@@ -247,7 +247,8 @@ func (ls *labelSet) removeFlat(key string) {
 }
 
 // allowed reports whether key can be written as a label name, recording it as dropped when it cannot.
-// writeMetricTo adds the reserved labels to every sample, and sanitizeKey has already made every other key valid.
+// writeMetricTo adds the reserved labels to every sample, and sanitizeKey has already replaced every character
+// that isn't allowed and any leading digit.
 func (ls *labelSet) allowed(key string) bool {
 	_, reserved := reservedLabels[key]
 	if reserved || key == "" {

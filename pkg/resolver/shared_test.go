@@ -115,6 +115,12 @@ var sharedCases = []sharedCase{
 		want: Value{Kind: KindMap, Map: map[string]Value{"l_9x": scalarOf("1")}}, wantFound: true,
 	},
 	{
+		// Both keys sanitize to _9x. CEL keeps the last key in sorted order and Starlark the last in dict order.
+		name: "label prefix collision has a fixed winner", cel: "labelPrefix({'9x': 'a', '_9x': 'b'}, '')",
+		starlark: `label_prefix({"9x": "a", "_9x": "b"}, "")`, needs: KindMap,
+		want: Value{Kind: KindMap, Map: map[string]Value{"_9x": scalarOf("b")}}, wantFound: true,
+	},
+	{
 		name: "quantity", cel: "quantity(o.spec.cpu)", starlark: `quantity_to_float(obj["spec"]["cpu"])`,
 		want: scalarOf("0.5"), wantFound: true,
 	},
