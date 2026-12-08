@@ -30,34 +30,35 @@ import (
 	"k8s.io/klog/v2"
 )
 
+// labelNameCases are label keys and the names each resolver path exports for them.
+var labelNameCases = []struct {
+	key  string
+	want string
+	// wantPrefixed is the name after labelPrefix or label_prefix with "label_".
+	wantPrefixed string
+}{
+	{key: "envType", want: "env_type", wantPrefixed: "label_env_type"},
+	{key: "env_type", want: "env_type", wantPrefixed: "label_env_type"},
+	{key: "app.kubernetes.io/name", want: "app_kubernetes_io_name", wantPrefixed: "label_app_kubernetes_io_name"},
+	{key: "foo-bar", want: "foo_bar", wantPrefixed: "label_foo_bar"},
+	{key: "key1", want: "key_1", wantPrefixed: "label_key_1"},
+	{key: "9invalid", want: "_9_invalid", wantPrefixed: "label__9_invalid"},
+	{key: "123foo", want: "_123_foo", wantPrefixed: "label__123_foo"},
+	{key: "9", want: "_9", wantPrefixed: "label__9"},
+	{key: "123", want: "_123", wantPrefixed: "label__123"},
+	{key: "_9invalid", want: "_9_invalid", wantPrefixed: "label__9_invalid"},
+	{key: "é9", want: "_9", wantPrefixed: "label__9"},
+	{key: "9éX", want: "_9_x", wantPrefixed: "label__9_x"},
+	{key: "９foo", want: "_foo", wantPrefixed: "label__foo"},
+}
+
 // TestExportedLabelNames checks the label names each resolver path exports, and that the exposition parses.
 func TestExportedLabelNames(t *testing.T) {
 	t.Parallel()
 
 	const autoLabels = `group="g",version="v1",kind="K",name="o",namespace="ns"`
 
-	tests := []struct {
-		key  string
-		want string
-		// wantPrefixed is the name after labelPrefix or label_prefix with "label_".
-		wantPrefixed string
-	}{
-		{key: "envType", want: "env_type", wantPrefixed: "label_env_type"},
-		{key: "env_type", want: "env_type", wantPrefixed: "label_env_type"},
-		{key: "app.kubernetes.io/name", want: "app_kubernetes_io_name", wantPrefixed: "label_app_kubernetes_io_name"},
-		{key: "foo-bar", want: "foo_bar", wantPrefixed: "label_foo_bar"},
-		{key: "key1", want: "key_1", wantPrefixed: "label_key_1"},
-		{key: "9invalid", want: "_9_invalid", wantPrefixed: "label__9_invalid"},
-		{key: "123foo", want: "_123_foo", wantPrefixed: "label__123_foo"},
-		{key: "9", want: "_9", wantPrefixed: "label__9"},
-		{key: "123", want: "_123", wantPrefixed: "label__123"},
-		{key: "_9invalid", want: "_9_invalid", wantPrefixed: "label__9_invalid"},
-		{key: "é9", want: "_9", wantPrefixed: "label__9"},
-		{key: "9éX", want: "_9_x", wantPrefixed: "label__9_x"},
-		{key: "９foo", want: "_foo", wantPrefixed: "label__foo"},
-	}
-
-	for _, test := range tests {
+	for _, test := range labelNameCases {
 		families := map[string]struct {
 			family v1alpha1.Family
 			want   string
@@ -116,7 +117,14 @@ func TestExportedLabelNames(t *testing.T) {
 func TestSanitizeKeyIdempotence(t *testing.T) {
 	t.Parallel()
 
-	for _, key := range []string{"", "___", "env_type", "envType", "key1", "9invalid", "123foo", "9", "123", "_9_invalid", "é9", "9éX", "９foo"} {
+	keys := make([]string, 0, 2+len(labelNameCases))
+	keys = append(keys, "", "___")
+
+	for _, test := range labelNameCases {
+		keys = append(keys, test.key)
+	}
+
+	for _, key := range keys {
 		t.Run(key, func(t *testing.T) {
 			t.Parallel()
 

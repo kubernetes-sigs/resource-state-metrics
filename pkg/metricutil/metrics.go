@@ -62,6 +62,8 @@ func SupportedMetricKindsString() string {
 func SanitizeLabelKey(key string) string {
 	var result strings.Builder
 
+	result.Grow(len(key) + 1)
+
 	if key != "" && key[0] >= '0' && key[0] <= '9' {
 		result.WriteByte('_')
 	}

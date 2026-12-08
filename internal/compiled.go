@@ -174,7 +174,7 @@ type labelSet struct {
 	keys     []string
 	values   []string
 	expanded map[string][]string
-	// dropped lists the label keys left out because they are reserved or not valid label names.
+	// dropped lists the label keys left out because they are reserved or empty.
 	dropped []string
 	// mapListTaken is set once a list inside the current label's map value has been expanded, from mapListKey.
 	mapListTaken bool
@@ -190,7 +190,7 @@ type labelSet struct {
 }
 
 // add sets one flat label. A key added again keeps its last value, as the old flat map did, and replaces an expanded
-// label of the same name, so a sample never repeats a label name. A reserved or invalid key is dropped, since
+// label of the same name, so a sample never repeats a label name. A reserved or empty key is dropped, since
 // Prometheus would reject the whole scrape.
 func (ls *labelSet) add(name, value string) {
 	key := sanitizeKey(name)
@@ -247,11 +247,10 @@ func (ls *labelSet) removeFlat(key string) {
 }
 
 // allowed reports whether key can be written as a label name, recording it as dropped when it cannot.
-// writeMetricTo adds the reserved labels to every sample, and a Prometheus label name can't start with a digit.
-// sanitizeKey has already replaced every other character that isn't allowed.
+// writeMetricTo adds the reserved labels to every sample, and sanitizeKey has already made every other key valid.
 func (ls *labelSet) allowed(key string) bool {
 	_, reserved := reservedLabels[key]
-	if reserved || key == "" || (key[0] >= '0' && key[0] <= '9') {
+	if reserved || key == "" {
 		ls.dropped = append(ls.dropped, key)
 
 		return false
@@ -478,7 +477,7 @@ func (f *FamilyType) evalLabels(ctx context.Context, metric compiledMetric, obj 
 	}
 
 	if len(set.dropped) > 0 {
-		logger.V(1).Info("ignoring labels that are reserved or not valid label names", "labels", set.dropped)
+		logger.V(1).Info("ignoring labels that are reserved or empty", "labels", set.dropped)
 	}
 
 	if len(set.ignoredMapLists) > 0 {
