@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -46,9 +45,6 @@ const (
 	// NUL byte cannot appear in a Prometheus label name.
 	expandedValueSentinel = "\x00"
 )
-
-// nonWordRegex matches non-alphanumeric characters for label key sanitization.
-var nonWordRegex = regexp.MustCompile(`\W`) //nolint:forbidigo // package-level
 
 // stringBuilderPool pools strings.Builder instances to reduce GC pressure
 // during metric generation. It does so by cutting down on the number of
@@ -339,16 +335,9 @@ func sortLabels(keys []string, parallel ...[]string) {
 	}
 }
 
-// sanitizeKey converts a label key to snake_case and replaces non-alphanumeric characters with underscores.
-// A key that would start with a digit is prefixed with an underscore, since Prometheus rejects
-// the whole scrape otherwise.
+// sanitizeKey converts a label key to a valid Prometheus label name in snake_case (see metricutil.SanitizeLabelKey).
 func sanitizeKey(s string) string {
-	key := strcase.ToSnake(nonWordRegex.ReplaceAllString(s, "_"))
-	if key != "" && key[0] >= '0' && key[0] <= '9' {
-		return "_" + key
-	}
-
-	return key
+	return strcase.ToSnake(metricutil.SanitizeLabelKey(s))
 }
 
 // extractAndSortExpandedMetricValues extracts expanded values from the sentinel key and co-sorts them with labels to maintain index correspondence.
