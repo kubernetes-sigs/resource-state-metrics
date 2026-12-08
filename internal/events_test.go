@@ -55,6 +55,7 @@ func newTestController() *Controller {
 		rsmInformerFactory:       informers.NewSharedInformerFactory(fake.NewSimpleClientset(), 0),
 		seriesOwners:             map[string]types.UID{},
 		installed:                map[types.UID]*installedMonitor{},
+		evaluationGates:          map[types.UID]*evaluationGate{},
 		globalCardinalityManager: NewGlobalCardinalityManager(0, 0, 0),
 		metrics: metrics{
 			resourcesMonitored:       prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "resources_monitored_info", Help: "test"}, []string{"namespace", "name"}),
@@ -107,7 +108,7 @@ func claim(t *testing.T, controller *Controller, uid types.UID) {
 
 	cacheMonitor(t, controller, rmm(uid))
 
-	if !controller.claimSeries("ns", "rmm", uid) {
+	if controller.claimSeries("ns", "rmm", uid) == nil {
 		t.Fatalf("claiming the series for %s", uid)
 	}
 }
@@ -1106,5 +1107,61 @@ func (w *watchCounter) waitFor(t *testing.T, started, stillOpen int, what string
 	}); err != nil {
 		gotStarted, gotOpen := w.counts()
 		t.Fatalf("%s: %d watches started and %d open, want %d and %d", what, gotStarted, gotOpen, started, stillOpen)
+	}
+}
+
+// A build still evaluating after its monitor was deleted or recreated under the name doesn't bring back the series
+// forgetting the monitor removed, and doesn't add to the recreated monitor's.
+func TestEvaluationGate_droppedMonitorCountsNothing(t *testing.T) {
+	t.Parallel()
+
+	for _, drop := range []struct {
+		name  string
+		apply func(t *testing.T, controller *Controller, uid types.UID)
+	}{
+		{name: "deleted", apply: func(t *testing.T, controller *Controller, uid types.UID) {
+			t.Helper()
+			controller.processDelete("ns", "rmm", uid)
+		}},
+		{name: "recreated", apply: func(t *testing.T, controller *Controller, _ types.UID) {
+			t.Helper()
+			claim(t, controller, uuid.NewUUID())
+		}},
+	} {
+		t.Run(drop.name, func(t *testing.T) {
+			t.Parallel()
+
+			controller := newTestController()
+			uid := uuid.NewUUID()
+			cacheMonitor(t, controller, rmm(uid))
+
+			gate := controller.claimSeries("ns", "rmm", uid)
+			if gate == nil {
+				t.Fatal("claiming the series")
+			}
+
+			// counters are what the monitor's builds count evaluations through.
+			counters := controller.evaluations.gated(gate)
+			counters.inc(&evaluationCache{}, "ns", "rmm", "f", v1alpha1.ResolverTypeCEL, true, reasonError)
+
+			if got := testutil.CollectAndCount(controller.evaluations.evaluations); got != 1 {
+				t.Fatalf("resolver_evaluations_total series before the drop = %d, want 1", got)
+			}
+
+			drop.apply(t, controller, uid)
+
+			// An evaluation the old build's reflectors were still running.
+			counters.inc(&evaluationCache{}, "ns", "rmm", "f", v1alpha1.ResolverTypeCEL, true, reasonError)
+
+			for name, vec := range map[string]*prometheus.CounterVec{
+				"resolver_evaluations_total":         controller.evaluations.evaluations,
+				"resolver_evaluation_failures_total": controller.evaluations.failures,
+				"cel_evaluations_total":              controller.evaluations.cel,
+			} {
+				if got := testutil.CollectAndCount(vec); got != 0 {
+					t.Errorf("%s series after the drop = %d, want none", name, got)
+				}
+			}
+		})
 	}
 }
