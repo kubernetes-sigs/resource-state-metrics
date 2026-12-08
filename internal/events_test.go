@@ -651,6 +651,22 @@ func TestPersistCardinalityStatus(t *testing.T) {
 			t.Errorf("recreated monitor's cardinality status = %+v, want none", status)
 		}
 	})
+
+	t.Run("deleted monitor", func(t *testing.T) {
+		t.Parallel()
+
+		// The API server no longer has the monitor, but its delete event hasn't run, so its build is still installed.
+		controller := newTestController()
+		uid := uuid.NewUUID()
+
+		serve(controller)
+
+		built := installedBuild(t, controller, uid)
+
+		if err := controller.persistCardinalityStatus(t.Context(), rmm(uid), built, cardinalityAggregation{totalCardinality: 5}); err != nil {
+			t.Errorf("persistCardinalityStatus = %v, want nil for a deleted monitor", err)
+		}
+	})
 }
 
 // emitSuccess and emitFailure write nothing onto a monitor recreated under the name.
@@ -925,40 +941,7 @@ func TestProcessAddOrUpdate_refusedBuildStopsItsReflectors(t *testing.T) {
 	uid := uuid.NewUUID()
 	controller := newBuildingController(t, rmm(uid))
 
-	var (
-		watchersMu sync.Mutex
-		watchers   []*watch.FakeWatcher
-	)
-
-	dynamicClient, ok := controller.dynamicClientset.(*dynamicfake.FakeDynamicClient)
-	if !ok {
-		t.Fatalf("dynamic client is a %T", controller.dynamicClientset)
-	}
-
-	dynamicClient.PrependWatchReactor("pods", func(clienttesting.Action) (bool, watch.Interface, error) {
-		watchersMu.Lock()
-		defer watchersMu.Unlock()
-
-		watcher := watch.NewFake()
-		watchers = append(watchers, watcher)
-
-		return true, watcher, nil
-	})
-	// open returns how many watches were started and how many of them are still open.
-	open := func() (int, int) {
-		watchersMu.Lock()
-		defer watchersMu.Unlock()
-
-		open := 0
-
-		for _, watcher := range watchers {
-			if !watcher.IsStopped() {
-				open++
-			}
-		}
-
-		return len(watchers), open
-	}
+	watches := countWatches(t, controller)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(func() {
@@ -973,25 +956,22 @@ func TestProcessAddOrUpdate_refusedBuildStopsItsReflectors(t *testing.T) {
 		t.Fatalf("update from generation 3: %v", err)
 	}
 
-	if err := wait.PollUntilContextTimeout(ctx, 10*time.Millisecond, 5*time.Second, true, func(context.Context) (bool, error) {
-		started, _ := open()
-
-		return started == 1, nil
-	}); err != nil {
-		t.Fatal("the installed build never started watching")
-	}
+	watches.waitFor(t, 1, 1, "after the installed build")
 
 	if err := controller.processAddOrUpdate(ctx, withGeneration(rmm(uid, "f"), 2), emitted); !errors.Is(err, errSuperseded) {
 		t.Fatalf("build from generation 2 returned %v, want errSuperseded", err)
 	}
 
-	// The refused build's reflector, if it got as far as watching, must stop watching; only the installed build's watch
-	// stays open.
-	time.Sleep(200 * time.Millisecond)
+	// The refused build's reflector is stopped before or after it starts watching. A reflector that isn't stopped
+	// starts watching and stays open, so give it the chance before checking that only the installed build's watch is.
+	_ = wait.PollUntilContextTimeout(ctx, 10*time.Millisecond, 2*time.Second, true, func(context.Context) (bool, error) {
+		started, _ := watches.counts()
 
-	if started, open := open(); open != 1 {
-		t.Errorf("%d of %d watches open after the refused build, want only the installed build's", open, started)
-	}
+		return started == 2, nil
+	})
+
+	started, _ := watches.counts()
+	watches.waitFor(t, started, 1, "after the refused build")
 }
 
 // A delete, and an update that replaces the installed build, stop the build's reflectors: otherwise each leaves one
@@ -1002,52 +982,7 @@ func TestInstalledBuild_stoppedOnDeleteAndReplace(t *testing.T) {
 	uid := uuid.NewUUID()
 	controller := newBuildingController(t, rmm(uid))
 
-	var (
-		watchersMu sync.Mutex
-		watchers   []*watch.FakeWatcher
-	)
-
-	dynamicClient, ok := controller.dynamicClientset.(*dynamicfake.FakeDynamicClient)
-	if !ok {
-		t.Fatalf("dynamic client is a %T", controller.dynamicClientset)
-	}
-
-	dynamicClient.PrependWatchReactor("pods", func(clienttesting.Action) (bool, watch.Interface, error) {
-		watchersMu.Lock()
-		defer watchersMu.Unlock()
-
-		watcher := watch.NewFake()
-		watchers = append(watchers, watcher)
-
-		return true, watcher, nil
-	})
-	// open returns how many watches were started and how many of them are still open.
-	open := func() (int, int) {
-		watchersMu.Lock()
-		defer watchersMu.Unlock()
-
-		open := 0
-
-		for _, watcher := range watchers {
-			if !watcher.IsStopped() {
-				open++
-			}
-		}
-
-		return len(watchers), open
-	}
-	waitFor := func(started, stillOpen int, what string) {
-		t.Helper()
-
-		if err := wait.PollUntilContextTimeout(t.Context(), 10*time.Millisecond, 5*time.Second, true, func(context.Context) (bool, error) {
-			gotStarted, gotOpen := open()
-
-			return gotStarted == started && gotOpen == stillOpen, nil
-		}); err != nil {
-			gotStarted, gotOpen := open()
-			t.Fatalf("%s: %d watches started and %d open, want %d and %d", what, gotStarted, gotOpen, started, stillOpen)
-		}
-	}
+	watches := countWatches(t, controller)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(func() {
@@ -1062,16 +997,125 @@ func TestInstalledBuild_stoppedOnDeleteAndReplace(t *testing.T) {
 		t.Fatalf("add: %v", err)
 	}
 
-	waitFor(1, 1, "after the add")
+	watches.waitFor(t, 1, 1, "after the add")
 
 	if err := controller.processAddOrUpdate(ctx, withGeneration(rmm(uid, "f"), 2), emitted); err != nil {
 		t.Fatalf("update: %v", err)
 	}
 
 	// The update's build replaced the add's, so only its watch stays open.
-	waitFor(2, 1, "after the update")
+	watches.waitFor(t, 2, 1, "after the update")
 
 	controller.handleDelete("ns", "rmm", uid)
 
-	waitFor(2, 0, "after the delete")
+	watches.waitFor(t, 2, 0, "after the delete")
+}
+
+// A monitor recreated under the same name drops the old monitor's build when it claims the name, so scrapes never
+// return both monitors' series while the old monitor's delete is still queued.
+func TestClaimSeries_recreatedMonitorDropsTheOldBuild(t *testing.T) {
+	t.Parallel()
+
+	oldUID, newUID := uuid.NewUUID(), uuid.NewUUID()
+	controller := newBuildingController(t, rmm(oldUID))
+	watches := countWatches(t, controller)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	t.Cleanup(func() {
+		cancel()
+		controller.cardinalityPasses.Wait()
+	})
+
+	emitted := make(chan struct{})
+	close(emitted)
+
+	if err := controller.processAddOrUpdate(ctx, rmm(oldUID, "f"), emitted); err != nil {
+		t.Fatalf("old monitor's add: %v", err)
+	}
+
+	watches.waitFor(t, 1, 1, "after the old monitor's add")
+
+	serve(controller, rmm(newUID, "f"))
+	cacheMonitor(t, controller, rmm(newUID, "f"))
+
+	if err := controller.processAddOrUpdate(ctx, rmm(newUID, "f"), emitted); err != nil {
+		t.Fatalf("recreated monitor's add: %v", err)
+	}
+
+	watches.waitFor(t, 2, 1, "after the recreated monitor's add")
+
+	if _, ok := controller.stores.Load(oldUID); ok {
+		t.Error("the old monitor's stores are still served")
+	}
+
+	controller.seriesOwnersMu.Lock()
+	_, installed := controller.installed[oldUID]
+	controller.seriesOwnersMu.Unlock()
+
+	if installed {
+		t.Error("the old monitor's build is still installed")
+	}
+
+	if _, ok := controller.globalCardinalityManager.GetAllResourceCardinalities()[oldUID]; ok {
+		t.Error("the old monitor still counts towards the global cardinality")
+	}
+}
+
+// watchCounter counts the pod watches a controller's builds start, and how many of them are still open.
+type watchCounter struct {
+	mu       sync.Mutex
+	watchers []*watch.FakeWatcher
+}
+
+func countWatches(t *testing.T, controller *Controller) *watchCounter {
+	t.Helper()
+
+	dynamicClient, ok := controller.dynamicClientset.(*dynamicfake.FakeDynamicClient)
+	if !ok {
+		t.Fatalf("dynamic client is a %T", controller.dynamicClientset)
+	}
+
+	counter := &watchCounter{}
+
+	dynamicClient.PrependWatchReactor("pods", func(clienttesting.Action) (bool, watch.Interface, error) {
+		counter.mu.Lock()
+		defer counter.mu.Unlock()
+
+		watcher := watch.NewFake()
+		counter.watchers = append(counter.watchers, watcher)
+
+		return true, watcher, nil
+	})
+
+	return counter
+}
+
+// counts returns how many watches were started and how many of them are still open.
+func (w *watchCounter) counts() (int, int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	open := 0
+
+	for _, watcher := range w.watchers {
+		if !watcher.IsStopped() {
+			open++
+		}
+	}
+
+	return len(w.watchers), open
+}
+
+// waitFor waits until started watches were started and stillOpen of them are open.
+func (w *watchCounter) waitFor(t *testing.T, started, stillOpen int, what string) {
+	t.Helper()
+
+	if err := wait.PollUntilContextTimeout(t.Context(), 10*time.Millisecond, 5*time.Second, true, func(context.Context) (bool, error) {
+		gotStarted, gotOpen := w.counts()
+
+		return gotStarted == started && gotOpen == stillOpen, nil
+	}); err != nil {
+		gotStarted, gotOpen := w.counts()
+		t.Fatalf("%s: %d watches started and %d open, want %d and %d", what, gotStarted, gotOpen, started, stillOpen)
+	}
 }

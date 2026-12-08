@@ -28,6 +28,7 @@ import (
 	"github.com/kubernetes-sigs/resource-state-metrics/pkg/apis/resourcestatemetrics/v1alpha1"
 	listers "github.com/kubernetes-sigs/resource-state-metrics/pkg/generated/listers/resourcestatemetrics/v1alpha1"
 	"github.com/prometheus/client_golang/prometheus"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -205,15 +206,28 @@ func (c *Controller) handleDelete(namespace, name string, uid types.UID) {
 }
 
 // processDelete removes the monitor's stores and its global cardinality, and its series while it still owns them; a
-// monitor recreated under the same name may have claimed them already. It holds seriesOwnersMu throughout, so a
-// cardinality pass of the monitor runs entirely before or after it.
+// monitor recreated under the same name may have claimed them already. It holds seriesOwnersMu throughout, so it
+// doesn't interleave with the part of a cardinality pass that records gauges and the global total; the pass's status
+// write happens outside the lock and finds the build no longer current.
 func (c *Controller) processDelete(namespace, name string, uid types.UID) {
 	c.seriesOwnersMu.Lock()
 	defer c.seriesOwnersMu.Unlock()
 
+	c.dropBuild(uid)
+
+	key := namespace + "/" + name
+	if c.seriesOwners[key] == uid {
+		delete(c.seriesOwners, key)
+		c.forgetMonitorSeries(namespace, name)
+	}
+}
+
+// dropBuild stops serving a monitor's installed build, stops its reflectors and removes its global cardinality. The
+// caller holds seriesOwnersMu.
+func (c *Controller) dropBuild(uid types.UID) {
 	c.stores.Delete(uid)
 
-	// Stop the build's reflectors, or each deleted monitor leaves one watch and goroutine per store running.
+	// Stop the build's reflectors, or each dropped build leaves one watch and goroutine per store running.
 	if monitor, ok := c.installed[uid]; ok && monitor.build != nil && monitor.build.stop != nil {
 		monitor.build.stop()
 	}
@@ -221,12 +235,6 @@ func (c *Controller) processDelete(namespace, name string, uid types.UID) {
 	delete(c.installed, uid)
 	c.globalCardinalityManager.DeleteResource(uid)
 	c.globalCardinality.Set(float64(c.globalCardinalityManager.GetGlobalTotal()))
-
-	key := namespace + "/" + name
-	if c.seriesOwners[key] == uid {
-		delete(c.seriesOwners, key)
-		c.forgetMonitorSeries(namespace, name)
-	}
 }
 
 // monitorLister reads ResourceMetricsMonitors from the informer cache.
@@ -262,6 +270,9 @@ func (c *Controller) claimSeries(namespace, name string, uid types.UID) bool {
 
 	key := namespace + "/" + name
 	if previous, owned := c.seriesOwners[key]; owned && previous != uid {
+		// The previous monitor under this name is gone, even if its delete hasn't run yet: stop serving its build, or
+		// a scrape returns both monitors' series until it does.
+		c.dropBuild(previous)
 		c.forgetMonitorSeries(namespace, name)
 	}
 
@@ -627,7 +638,8 @@ func (c *Controller) persistCardinalityStatus(ctx context.Context, resource *v1a
 		}
 
 		gotResource, err := c.getMonitor(ctx, namespace, name, uid)
-		if errors.Is(err, errReplaced) {
+		if errors.Is(err, errReplaced) || apierrors.IsNotFound(err) {
+			// The monitor was replaced or deleted since the pass started; its delete event tears it down.
 			return nil
 		}
 
@@ -647,6 +659,9 @@ func (c *Controller) persistCardinalityStatus(ctx context.Context, resource *v1a
 		c.setCardinalityConditions(gotResource, agg.violations)
 
 		_, err = c.rsmClientset.ResourceStateMetricsV1alpha1().ResourceMetricsMonitors(namespace).UpdateStatus(ctx, gotResource, metav1.UpdateOptions{})
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
 
 		return err
 	})
