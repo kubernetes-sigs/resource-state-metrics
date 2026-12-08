@@ -110,6 +110,11 @@ var sharedCases = []sharedCase{
 		want: Value{Kind: KindMap, Map: map[string]Value{"_9x": scalarOf("1"), "envType": scalarOf("2")}}, wantFound: true,
 	},
 	{
+		name: "label prefix makes a leading digit valid", cel: "labelPrefix({'9x': '1'}, 'l_')",
+		starlark: `label_prefix({"9x": "1"}, "l_")`, needs: KindMap,
+		want: Value{Kind: KindMap, Map: map[string]Value{"l_9x": scalarOf("1")}}, wantFound: true,
+	},
+	{
 		name: "quantity", cel: "quantity(o.spec.cpu)", starlark: `quantity_to_float(obj["spec"]["cpu"])`,
 		want: scalarOf("0.5"), wantFound: true,
 	},
