@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"regexp"
 	"sync"
 	"time"
 
@@ -31,9 +30,6 @@ import (
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/klog/v2"
 )
-
-// revisionSHARegex extracts the git revision from version.Version() output.
-var revisionSHARegex = regexp.MustCompile(`revision:\s*(\S+)\)`) //nolint:forbidigo // package-level
 
 type eventType int
 
@@ -270,10 +266,8 @@ func (c *Controller) updateMetadata(ctx context.Context, resource *v1alpha1.Reso
 		}
 
 		resource.Labels["app.kubernetes.io/managed-by"] = version.ControllerName.String()
-		revisionSHA := revisionSHARegex.FindStringSubmatch(version.Version())
-
-		if len(revisionSHA) > 1 {
-			resource.Labels["app.kubernetes.io/version"] = revisionSHA[1]
+		if revision := version.Revision(); revision != "" {
+			resource.Labels["app.kubernetes.io/version"] = revision
 		} else {
 			logger.Error(errors.New("failed to get revision SHA, continuing anyway"), "cannot set version label")
 		}

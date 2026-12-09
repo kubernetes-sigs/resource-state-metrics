@@ -254,7 +254,7 @@ linters:
         text: (variable|parameter) name 'f' is too short for the scope of its usage
       - linters:
           - revive
-        path: internal/version/version\.go
+        path: internal/version/version(_test)?\.go
         text: var-naming.*avoid package names that conflict with Go standard library
       # Exclude SSRF check in test framework; ports are dynamically allocated but always bound to 127.0.0.1; static analysis cannot verify this.
       - linters:
