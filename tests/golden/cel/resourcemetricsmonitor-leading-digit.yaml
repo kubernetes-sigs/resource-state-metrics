@@ -44,8 +44,8 @@ in:
 metrics:
   - '# HELP kube_customresource_bars_leading_digit Labels preserve leading digits'
   - '# TYPE kube_customresource_bars_leading_digit gauge'
-  - 'kube_customresource_bars_leading_digit{_123_foo="digits",_9_invalid="nine",env_type="prod",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1.000000'
-  - 'kube_customresource_bars_leading_digit{_123_foo="digits",_9_invalid="nine",env_type="prod",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1.000000'
+  - 'kube_customresource_bars_leading_digit{_123_foo="digits",_9_invalid="nine",env_type="prod",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1'
+  - 'kube_customresource_bars_leading_digit{_123_foo="digits",_9_invalid="nine",env_type="prod",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1'
 status:
   cardinality:
     total: 2

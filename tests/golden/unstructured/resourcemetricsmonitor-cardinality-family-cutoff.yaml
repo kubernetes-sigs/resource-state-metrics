@@ -50,8 +50,8 @@ in:
 metrics:
   - '# HELP kube_customresource_cardinality_no_limit_family No limit family; should generate all metrics'
   - '# TYPE kube_customresource_cardinality_no_limit_family gauge'
-  - 'kube_customresource_cardinality_no_limit_family{group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1.000000'
-  - 'kube_customresource_cardinality_no_limit_family{group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1.000000'
+  - 'kube_customresource_cardinality_no_limit_family{group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1'
+  - 'kube_customresource_cardinality_no_limit_family{group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1'
 status:
   cardinality:
     total: 4

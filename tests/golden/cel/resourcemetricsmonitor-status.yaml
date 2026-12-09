@@ -43,9 +43,9 @@ in:
 metrics:
   - '# HELP kube_customresource_bars_status_replicas Replica counts from the status of each Bar instance'
   - '# TYPE kube_customresource_bars_status_replicas gauge'
-  - 'kube_customresource_bars_status_replicas{available_replicas="3",ready_replicas="3",replicas="4",updated_replicas="4",_="us-east-1a",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 4.000000'
-  - 'kube_customresource_bars_status_replicas{available_replicas="3",ready_replicas="3",replicas="4",updated_replicas="4",_="us-east-1b",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 4.000000'
-  - 'kube_customresource_bars_status_replicas{available_replicas="0",ready_replicas="0",replicas="1",updated_replicas="1",_="us-east-1a",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1.000000'
+  - 'kube_customresource_bars_status_replicas{available_replicas="3",ready_replicas="3",replicas="4",updated_replicas="4",_="us-east-1a",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 4'
+  - 'kube_customresource_bars_status_replicas{available_replicas="3",ready_replicas="3",replicas="4",updated_replicas="4",_="us-east-1b",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 4'
+  - 'kube_customresource_bars_status_replicas{available_replicas="0",ready_replicas="0",replicas="1",updated_replicas="1",_="us-east-1a",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1'
 status:
   cardinality:
     total: 3

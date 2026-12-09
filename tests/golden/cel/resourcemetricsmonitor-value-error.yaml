@@ -43,7 +43,7 @@ in:
 metrics:
   - "# HELP kube_customresource_bars_versions Number of versions of each Bar"
   - "# TYPE kube_customresource_bars_versions gauge"
-  - 'kube_customresource_bars_versions{app="test-sample",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 4.000000'
+  - 'kube_customresource_bars_versions{app="test-sample",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 4'
 status:
   cardinality:
     total: 1

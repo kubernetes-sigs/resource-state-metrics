@@ -74,8 +74,8 @@ in:
 metrics:
   - '# HELP kube_customresource_starlark_resource_usage Resource usage with quantity conversion'
   - '# TYPE kube_customresource_starlark_resource_usage gauge'
-  - 'kube_customresource_starlark_resource_usage{resource="none",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 0.000000'
-  - 'kube_customresource_starlark_resource_usage{resource="none",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 0.000000'
+  - 'kube_customresource_starlark_resource_usage{resource="none",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 0'
+  - 'kube_customresource_starlark_resource_usage{resource="none",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 0'
 status:
   cardinality:
     total: 2

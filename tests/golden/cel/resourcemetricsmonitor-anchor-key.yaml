@@ -51,15 +51,15 @@ metrics:
   # Anchor key is "reason" (lexicographically smallest). Sorting by reason values:
   #   "Ready" < "Reconciling" < "Working" → reorders positions [0,2,1]
   #   reason=["Ready","Reconciling","Working"], type=["Ready","Progressing","Degraded"], values=[1,0,0]
-  - 'kube_customresource_bars_conditions_anchor_key{reason="Ready",type="Ready",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1.000000'
-  - 'kube_customresource_bars_conditions_anchor_key{reason="Reconciling",type="Progressing",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 0.000000'
-  - 'kube_customresource_bars_conditions_anchor_key{reason="Working",type="Degraded",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 0.000000'
+  - 'kube_customresource_bars_conditions_anchor_key{reason="Ready",type="Ready",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1'
+  - 'kube_customresource_bars_conditions_anchor_key{reason="Reconciling",type="Progressing",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 0'
+  - 'kube_customresource_bars_conditions_anchor_key{reason="Working",type="Degraded",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 0'
   # test-sample-secondary: conditions are [{Ready,False,NotReady},{Degraded,True,ConfigError},{Progressing,True,Reconciling}]
   # Sorting by reason: "ConfigError" < "NotReady" < "Reconciling" → reorders positions [1,0,2]
   #   reason=["ConfigError","NotReady","Reconciling"], type=["Degraded","Ready","Progressing"], values=[1,0,1]
-  - 'kube_customresource_bars_conditions_anchor_key{reason="ConfigError",type="Degraded",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1.000000'
-  - 'kube_customresource_bars_conditions_anchor_key{reason="NotReady",type="Ready",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 0.000000'
-  - 'kube_customresource_bars_conditions_anchor_key{reason="Reconciling",type="Progressing",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1.000000'
+  - 'kube_customresource_bars_conditions_anchor_key{reason="ConfigError",type="Degraded",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1'
+  - 'kube_customresource_bars_conditions_anchor_key{reason="NotReady",type="Ready",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 0'
+  - 'kube_customresource_bars_conditions_anchor_key{reason="Reconciling",type="Progressing",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1'
 status:
   cardinality:
     total: 6

@@ -109,7 +109,7 @@ func checkStoreBenchmarkMetrics(b *testing.B, store *StoreType, objects []*unstr
 	}
 
 	for _, obj := range objects {
-		want := fmt.Sprintf("kube_customresource_foos_replicas_total{group=\"samplecontroller.k8s.io\",version=\"v1alpha1\",kind=\"Foo\",name=%q,namespace=\"default\"} 1.000000\n", obj.GetName())
+		want := fmt.Sprintf("kube_customresource_foos_replicas_total{group=\"samplecontroller.k8s.io\",version=\"v1alpha1\",kind=\"Foo\",name=%q,namespace=\"default\"} 1\n", obj.GetName())
 		got := store.metrics[obj.GetUID()]
 
 		if len(got) != 1 || got[0] != want {

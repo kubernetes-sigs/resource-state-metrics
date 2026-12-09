@@ -86,7 +86,9 @@ func writeValue(writer *strings.Builder, value string, kind MetricKind) error {
 		return fmt.Errorf("invalid metric value %f for kind %s: %w", floatVal, kind, err)
 	}
 
-	n, err := fmt.Fprintf(writer, "%f", floatVal)
+	// Use the shortest representation that round-trips, as expfmt and kube-state-metrics do; %f would print every
+	// value below 5e-7 as 0.000000.
+	n, err := writer.WriteString(strconv.FormatFloat(floatVal, 'g', -1, 64))
 	if err != nil {
 		return fmt.Errorf("error writing (float64) metric value after %d bytes: %w", n, err)
 	}

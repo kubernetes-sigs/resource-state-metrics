@@ -61,12 +61,12 @@ in:
 metrics:
   - '# HELP kube_customresource_starlark_conditions Condition status from Starlark with nested iteration'
   - '# TYPE kube_customresource_starlark_conditions gauge'
-  - 'kube_customresource_starlark_conditions{status="False",type="Degraded",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 0.000000'
-  - 'kube_customresource_starlark_conditions{status="Unknown",type="Progressing",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} -1.000000'
-  - 'kube_customresource_starlark_conditions{status="True",type="Ready",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1.000000'
-  - 'kube_customresource_starlark_conditions{status="False",type="Ready",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 0.000000'
-  - 'kube_customresource_starlark_conditions{status="True",type="Degraded",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1.000000'
-  - 'kube_customresource_starlark_conditions{status="True",type="Progressing",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1.000000'
+  - 'kube_customresource_starlark_conditions{status="False",type="Degraded",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 0'
+  - 'kube_customresource_starlark_conditions{status="Unknown",type="Progressing",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} -1'
+  - 'kube_customresource_starlark_conditions{status="True",type="Ready",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1'
+  - 'kube_customresource_starlark_conditions{status="False",type="Ready",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 0'
+  - 'kube_customresource_starlark_conditions{status="True",type="Degraded",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1'
+  - 'kube_customresource_starlark_conditions{status="True",type="Progressing",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1'
 status:
   cardinality:
     total: 6

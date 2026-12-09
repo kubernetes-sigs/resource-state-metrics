@@ -81,7 +81,7 @@ func TestBuildStore_labelPrecedence(t *testing.T) {
 
 			var want string
 			for _, labels := range test.want {
-				want += `kube_customresource_f{` + labels + `,group="",version="",kind="",name="p",namespace="n"} 1.000000` + "\n"
+				want += `kube_customresource_f{` + labels + `,group="",version="",kind="",name="p",namespace="n"} 1` + "\n"
 			}
 
 			if got != want {

@@ -51,8 +51,8 @@ in:
 metrics:
   - '# HELP kube_customresource_dedup_bars_first Bar replicas from first store (kept)'
   - '# TYPE kube_customresource_dedup_bars_first gauge'
-  - 'kube_customresource_dedup_bars_first{group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 3.000000'
-  - 'kube_customresource_dedup_bars_first{group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1.000000'
+  - 'kube_customresource_dedup_bars_first{group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 3'
+  - 'kube_customresource_dedup_bars_first{group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1'
 status:
   cardinality:
     total: 2

@@ -45,8 +45,8 @@ in:
 metrics:
   - "# HELP kube_customresource_bars_xprops Flattened xProps of each Bar"
   - "# TYPE kube_customresource_bars_xprops gauge"
-  - 'kube_customresource_bars_xprops{key_1="value1",key_2="value2",non_composite="example-value",_="value1",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1.000000'
-  - 'kube_customresource_bars_xprops{key_1="value1",key_2="value2",non_composite="example-value",_="value2",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1.000000'
+  - 'kube_customresource_bars_xprops{key_1="value1",key_2="value2",non_composite="example-value",_="value1",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1'
+  - 'kube_customresource_bars_xprops{key_1="value1",key_2="value2",non_composite="example-value",_="value2",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1'
 status:
   cardinality:
     total: 2

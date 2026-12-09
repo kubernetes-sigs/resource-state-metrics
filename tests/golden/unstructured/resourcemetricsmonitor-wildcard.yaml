@@ -59,11 +59,11 @@ in:
 metrics:
   - '# HELP kube_customresource_wildcard_kind_foos_replicas Foo replicas via kind wildcard expansion'
   - '# TYPE kube_customresource_wildcard_kind_foos_replicas gauge'
-  - 'kube_customresource_wildcard_kind_foos_replicas{group="samplecontroller.k8s.io",version="v1alpha1",kind="Foo",name="test-sample",namespace="default"} 1.000000'
+  - 'kube_customresource_wildcard_kind_foos_replicas{group="samplecontroller.k8s.io",version="v1alpha1",kind="Foo",name="test-sample",namespace="default"} 1'
   - '# HELP kube_customresource_wildcard_group_version_bars_replicas Bar replicas via group and version wildcard'
   - '# TYPE kube_customresource_wildcard_group_version_bars_replicas gauge'
-  - 'kube_customresource_wildcard_group_version_bars_replicas{group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 3.000000'
-  - 'kube_customresource_wildcard_group_version_bars_replicas{group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1.000000'
+  - 'kube_customresource_wildcard_group_version_bars_replicas{group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 3'
+  - 'kube_customresource_wildcard_group_version_bars_replicas{group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1'
 status:
   cardinality:
     total: 3
