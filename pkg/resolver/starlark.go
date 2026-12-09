@@ -386,8 +386,8 @@ func extractLabels(val starlark.Value) (map[string]string, error) {
 		case starlark.String:
 			labels[string(key)] = string(v)
 		case starlark.Int:
-			i, _ := v.Int64()
-			labels[string(key)] = strconv.FormatInt(i, 10)
+			// String handles any size; Int64 would turn values outside int64 into 0.
+			labels[string(key)] = v.String()
 		case starlark.Float:
 			labels[string(key)] = strconv.FormatFloat(float64(v), 'g', -1, 64)
 		case starlark.Bool:
