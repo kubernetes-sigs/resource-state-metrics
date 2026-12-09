@@ -44,7 +44,10 @@ func main() {
 	klog.InitFlags(flag.CommandLine)
 
 	options := options.NewOptions(logger)
-	options.Read()
+	if err := options.Read(); err != nil {
+		logger.Error(err, "Invalid options")
+		klog.FlushAndExit(klog.ExitFlushTimeout, 1)
+	}
 
 	v.FillVersion()
 
