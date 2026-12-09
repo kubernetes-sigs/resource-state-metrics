@@ -256,9 +256,15 @@ func (f *FamilyType) buildMetricStringFromStarlark(unstr *unstructured.Unstructu
 
 	var sampleCount int64
 
+	// Each sample is written to its own builder first, so a sample that fails half-way (e.g. a negative counter value)
+	// leaves no partial line in the family's output.
+	sampleBuilder := getBuilder()
+	defer putBuilder(sampleBuilder)
+
 	for _, genFamily := range families {
 		for _, sample := range genFamily.Samples {
-			familyRawBuilder.WriteString(kubeCustomResourcePrefix + f.Name)
+			sampleBuilder.Reset()
+			sampleBuilder.WriteString(kubeCustomResourcePrefix + f.Name)
 
 			// Build label string
 			var labelKeys, labelValues []string
@@ -273,7 +279,7 @@ func (f *FamilyType) buildMetricStringFromStarlark(unstr *unstructured.Unstructu
 			valueStr := strconv.FormatFloat(sample.Value, 'f', -1, 64)
 
 			if err := writeMetricTo(
-				familyRawBuilder,
+				sampleBuilder,
 				unstr.GroupVersionKind().Group,
 				unstr.GroupVersionKind().Version,
 				unstr.GroupVersionKind().Kind,
@@ -287,6 +293,8 @@ func (f *FamilyType) buildMetricStringFromStarlark(unstr *unstructured.Unstructu
 
 				continue
 			}
+
+			familyRawBuilder.WriteString(sampleBuilder.String())
 
 			sampleCount++
 		}
