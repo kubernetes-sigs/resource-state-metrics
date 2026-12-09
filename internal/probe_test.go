@@ -16,9 +16,11 @@ limitations under the License.
 package internal
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -44,7 +46,7 @@ func serveProbe(t *testing.T, p probe, client kubernetes.Interface, req *http.Re
 	t.Helper()
 
 	rec := httptest.NewRecorder()
-	p.probe(t.Context(), klog.Background(), client).ServeHTTP(rec, req)
+	p.probe(klog.Background(), client).ServeHTTP(rec, req)
 
 	return rec
 }
@@ -80,6 +82,45 @@ func TestProbes_UnhealthyAPI(t *testing.T) {
 
 			if got, want := rec.Body.String(), http.StatusText(testCase.wantStatus); got != want {
 				t.Fatalf("GET %s body = %q, want %q", testCase.probe.text(), got, want)
+			}
+		})
+	}
+}
+
+func TestProbes_StalledAPI(t *testing.T) {
+	t.Parallel()
+
+	// The fake API server never answers until the test ends.
+	unblock := make(chan struct{})
+	client := newAPIClient(t, func(_ http.ResponseWriter, request *http.Request) {
+		select {
+		case <-unblock:
+		case <-request.Context().Done():
+		}
+	})
+	t.Cleanup(func() { close(unblock) })
+
+	for _, p := range []probe{newHealthz("test"), newReadyz("test")} {
+		t.Run(p.text(), func(t *testing.T) {
+			t.Parallel()
+
+			// The probe must give up when the caller does, e.g. when kubelet
+			// hits its timeoutSeconds.
+			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+			defer cancel()
+
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, p.text(), nil)
+
+			done := make(chan *httptest.ResponseRecorder)
+			go func() { done <- serveProbe(t, p, client, req) }()
+
+			select {
+			case rec := <-done:
+				if rec.Code != http.StatusServiceUnavailable {
+					t.Fatalf("GET %s status = %d, want %d", p.text(), rec.Code, http.StatusServiceUnavailable)
+				}
+			case <-time.After(probeTimeout + time.Second):
+				t.Fatalf("GET %s still blocked after the request was canceled", p.text())
 			}
 		})
 	}

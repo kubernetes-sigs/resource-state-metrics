@@ -20,16 +20,22 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"time"
 
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/klog/v2"
 )
 
+// probeTimeout bounds each probe's request to the Kubernetes API. It stays
+// below the 5s timeoutSeconds of the shipped manifests, so a stalled API server
+// gets a 503 instead of a kubelet-side timeout.
+const probeTimeout = 4 * time.Second
+
 // probe defines behaviours for a health-check probe.
 type probe interface {
 	server() string
 	text() string
-	probe(ctx context.Context, logger klog.Logger, client kubernetes.Interface) http.Handler
+	probe(logger klog.Logger, client kubernetes.Interface) http.Handler
 }
 
 // healthz implements the probe interface.
@@ -53,8 +59,8 @@ func (h healthz) text() string {
 	return h.asString
 }
 
-func (h healthz) probe(ctx context.Context, logger klog.Logger, client kubernetes.Interface) http.Handler {
-	return genericProbe(ctx, h, logger, client)
+func (h healthz) probe(logger klog.Logger, client kubernetes.Interface) http.Handler {
+	return genericProbe(h, logger, client)
 }
 
 // livez implements the probe interface.
@@ -83,7 +89,7 @@ func (l livez) text() string {
 // not ask the Kubernetes API: the kubelet restarts containers whose liveness
 // probe fails, and an API server outage must not restart healthy exporters.
 // API reachability is covered by /readyz and /healthz instead.
-func (l livez) probe(_ context.Context, logger klog.Logger, _ kubernetes.Interface) http.Handler {
+func (l livez) probe(logger klog.Logger, _ kubernetes.Interface) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 
@@ -116,20 +122,25 @@ func (r readyz) text() string {
 	return r.asString
 }
 
-func (r readyz) probe(ctx context.Context, logger klog.Logger, client kubernetes.Interface) http.Handler {
-	return genericProbe(ctx, r, logger, client)
+func (r readyz) probe(logger klog.Logger, client kubernetes.Interface) http.Handler {
+	return genericProbe(r, logger, client)
 }
 
 // genericProbe returns an http.Handler that delegates probes to the Kubernetes API.
-func genericProbe(ctx context.Context, p probe, logger klog.Logger, client kubernetes.Interface) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		got := client.CoreV1().RESTClient().Get().AbsPath(p.text()).Do(ctx)
+// The API request is bound to the incoming request and to probeTimeout, so a
+// stalled API server cannot leave probe handlers blocked.
+func genericProbe(prober probe, logger klog.Logger, client kubernetes.Interface) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), probeTimeout)
+		defer cancel()
+
+		got := client.CoreV1().RESTClient().Get().AbsPath(prober.text()).Do(ctx)
 		if got.Error() != nil {
 			w.WriteHeader(http.StatusServiceUnavailable)
 
 			n, err := w.Write([]byte(http.StatusText(http.StatusServiceUnavailable)))
 			if err != nil {
-				logger.Error(err, fmt.Sprintf("error writing response after %d bytes", n), "probeType", p.text(), "source", p.server())
+				logger.Error(err, fmt.Sprintf("error writing response after %d bytes", n), "probeType", prober.text(), "source", prober.server())
 			}
 
 			return
@@ -139,7 +150,7 @@ func genericProbe(ctx context.Context, p probe, logger klog.Logger, client kuber
 
 		n, err := w.Write([]byte(http.StatusText(http.StatusOK)))
 		if err != nil {
-			logger.Error(err, fmt.Sprintf("error writing response after %d bytes", n), "probeType", p.text(), "source", p.server())
+			logger.Error(err, fmt.Sprintf("error writing response after %d bytes", n), "probeType", prober.text(), "source", prober.server())
 
 			return
 		}
