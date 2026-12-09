@@ -1257,3 +1257,29 @@ func TestNewStarlarkResolver_NonPositiveLimitsUseDefaults(t *testing.T) {
 		t.Errorf("maxSteps = %d, want the default %d", sr.maxSteps, StarlarkDefaultMaxSteps)
 	}
 }
+
+func TestStarlarkResolver_IntLabels(t *testing.T) {
+	t.Parallel()
+
+	script := `
+families = [
+    family(name="test_metric", help="Test metric", kind="gauge", samples=[
+        metric(labels={"small": -42, "big": 2 * 9223372036854775807}, value=1.0),
+    ])
+]
+`
+
+	families, err := NewStarlarkResolver(klog.NewKlogr(), script, 5*time.Second, 100000).Resolve(map[string]interface{}{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	labels := families[0].Samples[0].Labels
+	if got, want := labels["small"], "-42"; got != want {
+		t.Errorf(`label "small" = %q, want %q`, got, want)
+	}
+
+	if got, want := labels["big"], "18446744073709551614"; got != want {
+		t.Errorf(`label "big" = %q, want %q`, got, want)
+	}
+}
