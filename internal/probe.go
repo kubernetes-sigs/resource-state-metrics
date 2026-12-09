@@ -79,8 +79,19 @@ func (l livez) text() string {
 	return l.asString
 }
 
-func (l livez) probe(ctx context.Context, logger klog.Logger, client kubernetes.Interface) http.Handler {
-	return genericProbe(ctx, l, logger, client)
+// probe reports that the process is up and serving HTTP. It deliberately does
+// not ask the Kubernetes API: the kubelet restarts containers whose liveness
+// probe fails, and an API server outage must not restart healthy exporters.
+// API reachability is covered by /readyz and /healthz instead.
+func (l livez) probe(_ context.Context, logger klog.Logger, _ kubernetes.Interface) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+
+		n, err := w.Write([]byte(http.StatusText(http.StatusOK)))
+		if err != nil {
+			logger.Error(err, fmt.Sprintf("error writing response after %d bytes", n), "probeType", l.text(), "source", l.server())
+		}
+	})
 }
 
 // readyz implements the probe interface.
