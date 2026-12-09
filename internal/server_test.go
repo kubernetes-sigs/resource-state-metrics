@@ -32,7 +32,7 @@ func TestMainServer_ExternalEndpoint(t *testing.T) {
 	duration := prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name: "test_http_request_duration_seconds",
 		Help: "Test histogram for main server request durations.",
-	}, []string{"method", "code"})
+	}, []string{"handler", "method", "code"})
 
 	var stores sync.Map
 

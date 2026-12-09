@@ -52,10 +52,10 @@ groups:
       severity: warning
   - alert: ResourceStateMetricsHighRequestLatency
     annotations:
-      description: The 99th percentile latency for resource-state-metrics metric requests exceeds 10 seconds. This may cause scrape timeouts and missing metrics.
+      description: The 99th percentile latency for resource-state-metrics {{ $labels.handler }} requests exceeds 10 seconds. This may cause scrape timeouts and missing metrics.
       summary: resource-state-metrics has high request latency.
     expr: |
-      histogram_quantile(0.99, sum by (cluster, le) (rate(resource_state_metrics_http_request_duration_seconds_bucket{job="resource-state-metrics"}[5m]))) > 10
+      histogram_quantile(0.99, sum by (cluster, handler, le) (rate(resource_state_metrics_http_request_duration_seconds_bucket{job="resource-state-metrics"}[5m]))) > 10
     for: 15m
     labels:
       severity: warning

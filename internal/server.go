@@ -67,7 +67,8 @@ type mainServer struct {
 	addr string
 	// stores is the thread-safe map of currently active stores per resource.
 	stores *sync.Map
-	// requestsDurationVec is a histogram denoting the request durations for the metrics endpoint. The metric itself is
+	// requestsDurationVec is a histogram denoting the request durations for the /metrics and /external endpoints, with
+	// a "handler" label (besides "method" and "code") that tells them apart. The metric itself is
 	// registered in the telemetry registry, and will be available along with all other main metrics, to not pollute the
 	// resource metrics.
 	requestsDurationVec prometheus.ObserverVec
@@ -179,7 +180,13 @@ func (s *mainServer) build(ctx context.Context, client kubernetes.Interface, _ p
 			}
 		}
 	}
-	mux.Handle("/metrics", promhttp.InstrumentHandlerDuration(s.requestsDurationVec, metricsHandler(func(w http.ResponseWriter) {
+	// handle serves path, recording its request durations under its own "handler" label so endpoints can be told apart.
+	handle := func(path string, handler http.Handler) {
+		mux.Handle(path, promhttp.InstrumentHandlerDuration(
+			s.requestsDurationVec.MustCurryWith(prometheus.Labels{"handler": path}), handler))
+	}
+
+	handle("/metrics", metricsHandler(func(w http.ResponseWriter) {
 		s.stores.Range(func(_, value any) bool {
 			stores, ok := value.([]*StoreType)
 			if !ok {
@@ -195,14 +202,14 @@ func (s *mainServer) build(ctx context.Context, client kubernetes.Interface, _ p
 
 			return true
 		})
-	})))
+	}))
 
 	// Handle the external path.
 	externalCollectors := external.GetCollectors().SetKubeConfig(s.kubeconfig)
 	externalCollectors.Build(ctx)
-	mux.Handle("/external", promhttp.InstrumentHandlerDuration(s.requestsDurationVec, metricsHandler(func(w http.ResponseWriter) {
+	handle("/external", metricsHandler(func(w http.ResponseWriter) {
 		externalCollectors.Write(w)
-	})))
+	}))
 
 	// Handle the healthz path.
 	healthzProber := newHealthz(s.source)

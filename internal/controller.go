@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"net"
 	"reflect"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -100,6 +101,12 @@ type Controller struct {
 }
 
 // NewController returns a new controller instance.
+
+// requestDurationBuckets extends the default buckets past 10s, so a quantile above 10s, which the
+// ResourceStateMetricsHighRequestLatency alert looks for, can be told apart from one of exactly 10s. histogram_quantile
+// never returns more than the highest finite bucket.
+var requestDurationBuckets = slices.Concat(prometheus.DefBuckets, []float64{15, 30, 60})
+
 func NewController(
 	ctx context.Context,
 	options *options.Options,
@@ -176,9 +183,9 @@ func (c *Controller) Run(ctx context.Context, workers int) error {
 	c.requestDurationVec = promauto.With(registry).NewHistogramVec(prometheus.HistogramOpts{
 		Namespace: namespace,
 		Name:      "http_request_duration_seconds",
-		Help:      "A histogram of requests for the main server's metrics endpoint.",
-		Buckets:   prometheus.DefBuckets,
-	}, []string{"method", "code"})
+		Help:      "A histogram of request durations for the main server's /metrics and /external endpoints.",
+		Buckets:   requestDurationBuckets,
+	}, []string{"handler", "method", "code"})
 
 	c.resourcesMonitored = promauto.With(registry).NewGaugeVec(prometheus.GaugeOpts{
 		Namespace: namespace,
