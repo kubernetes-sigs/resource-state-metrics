@@ -43,9 +43,9 @@ in:
 metrics:
   - "# HELP kube_customresource_bars_tags One sample per tag of each Bar"
   - "# TYPE kube_customresource_bars_tags gauge"
-  - 'kube_customresource_bars_tags{tag="backend",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1.000000'
-  - 'kube_customresource_bars_tags{tag="frontend",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1.000000'
-  - 'kube_customresource_bars_tags{tag="middleware",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1.000000'
+  - 'kube_customresource_bars_tags{tag="backend",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1'
+  - 'kube_customresource_bars_tags{tag="frontend",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1'
+  - 'kube_customresource_bars_tags{tag="middleware",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1'
 status:
   cardinality:
     total: 3

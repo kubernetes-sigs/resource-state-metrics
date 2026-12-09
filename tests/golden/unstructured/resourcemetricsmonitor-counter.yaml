@@ -46,16 +46,16 @@ metrics:
   - '# TYPE kube_customresource_bars_total counter'
   - '# HELP kube_customresource_bars_created Time at which kube_customresource_bars_total was created.'
   - '# TYPE kube_customresource_bars_created counter'
-  - 'kube_customresource_bars_created 0.000000'
-  - 'kube_customresource_bars_total{group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 2.000000'
-  - 'kube_customresource_bars_total{group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 0.000000'
+  - 'kube_customresource_bars_created 0'
+  - 'kube_customresource_bars_total{group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 2'
+  - 'kube_customresource_bars_total{group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 0'
   - '# HELP kube_customresource_bars_processed_total Total bars processed'
   - '# TYPE kube_customresource_bars_processed_total counter'
   - '# HELP kube_customresource_bars_processed_created Time at which kube_customresource_bars_processed_total was created.'
   - '# TYPE kube_customresource_bars_processed_created counter'
-  - 'kube_customresource_bars_processed_created 0.000000'
-  - 'kube_customresource_bars_processed_total{group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1.000000'
-  - 'kube_customresource_bars_processed_total{group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 0.000000'
+  - 'kube_customresource_bars_processed_created 0'
+  - 'kube_customresource_bars_processed_total{group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1'
+  - 'kube_customresource_bars_processed_total{group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 0'
 status:
   cardinality:
     total: 4
@@ -100,8 +100,8 @@ metrics:
   - '# TYPE kube_customresource_foos_replicas_total counter'
   - '# HELP kube_customresource_foos_replicas_created Time at which kube_customresource_foos_replicas_total was created.'
   - '# TYPE kube_customresource_foos_replicas_created counter'
-  - 'kube_customresource_foos_replicas_created 0.000000'
-  - 'kube_customresource_foos_replicas_total{group="samplecontroller.k8s.io",version="v1alpha1",kind="Foo",name="test-sample",namespace="default"} 1.000000'
+  - 'kube_customresource_foos_replicas_created 0'
+  - 'kube_customresource_foos_replicas_total{group="samplecontroller.k8s.io",version="v1alpha1",kind="Foo",name="test-sample",namespace="default"} 1'
 status:
   cardinality:
     total: 1

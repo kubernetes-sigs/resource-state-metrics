@@ -40,8 +40,8 @@ in:
 metrics:
   - '# HELP kube_customresource_cardinality_test_basic Basic cardinality test metric'
   - '# TYPE kube_customresource_cardinality_test_basic gauge'
-  - 'kube_customresource_cardinality_test_basic{group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1.000000'
-  - 'kube_customresource_cardinality_test_basic{group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1.000000'
+  - 'kube_customresource_cardinality_test_basic{group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1'
+  - 'kube_customresource_cardinality_test_basic{group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1'
 status:
   cardinality:
     total: 2

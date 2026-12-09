@@ -47,8 +47,8 @@ in:
 metrics:
   - '# HELP kube_customresource_cardinality_store_cutoff_initial_test Store cutoff initial test - store limit 1'
   - '# TYPE kube_customresource_cardinality_store_cutoff_initial_test gauge'
-  - 'kube_customresource_cardinality_store_cutoff_initial_test{group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1.000000'
-  - 'kube_customresource_cardinality_store_cutoff_initial_test{group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1.000000'
+  - 'kube_customresource_cardinality_store_cutoff_initial_test{group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1'
+  - 'kube_customresource_cardinality_store_cutoff_initial_test{group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1'
 status:
   cardinality:
     total: 2
@@ -114,7 +114,7 @@ in:
 metrics:
   - '# HELP kube_customresource_cardinality_store_cutoff_unconstrained Unconstrained Foo store; always emits metrics'
   - '# TYPE kube_customresource_cardinality_store_cutoff_unconstrained gauge'
-  - 'kube_customresource_cardinality_store_cutoff_unconstrained{group="samplecontroller.k8s.io",version="v1alpha1",kind="Foo",name="test-sample",namespace="default"} 1.000000'
+  - 'kube_customresource_cardinality_store_cutoff_unconstrained{group="samplecontroller.k8s.io",version="v1alpha1",kind="Foo",name="test-sample",namespace="default"} 1'
 status:
   cardinality:
     total: 3

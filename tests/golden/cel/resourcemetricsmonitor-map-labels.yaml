@@ -51,12 +51,12 @@ in:
 metrics:
   - "# HELP kube_customresource_bars_labels Labels of each Bar"
   - "# TYPE kube_customresource_bars_labels gauge"
-  - 'kube_customresource_bars_labels{bar="2",foo="1",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1.000000'
-  - 'kube_customresource_bars_labels{bar="0",foo="0",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1.000000'
+  - 'kube_customresource_bars_labels{bar="2",foo="1",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1'
+  - 'kube_customresource_bars_labels{bar="0",foo="0",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1'
   - "# HELP kube_customresource_bars_labels_prefixed Labels of each Bar prefixed with the label name"
   - "# TYPE kube_customresource_bars_labels_prefixed gauge"
-  - 'kube_customresource_bars_labels_prefixed{metabar="2",metafoo="1",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1.000000'
-  - 'kube_customresource_bars_labels_prefixed{metabar="0",metafoo="0",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1.000000'
+  - 'kube_customresource_bars_labels_prefixed{metabar="2",metafoo="1",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1'
+  - 'kube_customresource_bars_labels_prefixed{metabar="0",metafoo="0",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1'
 status:
   cardinality:
     total: 4

@@ -95,7 +95,7 @@ func TestFamilyType_rawFrom(t *testing.T) {
 					},
 				},
 			},
-			expected: "kube_customresource_test_family{group=\"\",version=\"v1\",kind=\"Pod\",name=\"test-pod\",namespace=\"test-namespace\"} 42.000000\n",
+			expected: "kube_customresource_test_family{group=\"\",version=\"v1\",kind=\"Pod\",name=\"test-pod\",namespace=\"test-namespace\"} 42\n",
 		},
 		{
 			// A label whose expression fails to resolve is left out of the sample.
@@ -113,7 +113,7 @@ func TestFamilyType_rawFrom(t *testing.T) {
 					},
 				},
 			},
-			expected: "kube_customresource_test_family{group=\"\",version=\"v1\",kind=\"Pod\",name=\"test-pod\",namespace=\"test-namespace\"} 42.000000\n",
+			expected: "kube_customresource_test_family{group=\"\",version=\"v1\",kind=\"Pod\",name=\"test-pod\",namespace=\"test-namespace\"} 42\n",
 		},
 		{
 			// An item the resolver skips (here a null) must not shift the later labels onto the wrong values.
@@ -133,7 +133,7 @@ func TestFamilyType_rawFrom(t *testing.T) {
 					},
 				},
 			},
-			expected: "kube_customresource_test_family{type=\"Ready\",group=\"\",version=\"v1\",kind=\"Pod\",name=\"test-pod\",namespace=\"test-namespace\"} 0.000000\n",
+			expected: "kube_customresource_test_family{type=\"Ready\",group=\"\",version=\"v1\",kind=\"Pod\",name=\"test-pod\",namespace=\"test-namespace\"} 0\n",
 		},
 		{
 			// A label that resolves to an empty list emits no samples for the object.
@@ -169,7 +169,7 @@ func TestFamilyType_rawFrom(t *testing.T) {
 					},
 				},
 			},
-			expected: "kube_customresource_test_family{group=\"\",version=\"v1\",kind=\"Pod\",name=\"test-pod\",namespace=\"test-namespace\"} 42.000000\n",
+			expected: "kube_customresource_test_family{group=\"\",version=\"v1\",kind=\"Pod\",name=\"test-pod\",namespace=\"test-namespace\"} 42\n",
 		},
 		{
 			name: "non-empty family with no resolver (should error)",
@@ -209,11 +209,11 @@ func TestFamilyType_rawFrom(t *testing.T) {
 				},
 			},
 			expected: strings.Join([]string{
-				"kube_customresource_pod_status_conditions{type=\"ContainersReady\",group=\"\",version=\"v1\",kind=\"Pod\",name=\"test-pod\",namespace=\"test-namespace\"} 0.000000",
-				"kube_customresource_pod_status_conditions{type=\"Initialized\",group=\"\",version=\"v1\",kind=\"Pod\",name=\"test-pod\",namespace=\"test-namespace\"} 1.000000",
-				"kube_customresource_pod_status_conditions{type=\"PodReadyToStartContainers\",group=\"\",version=\"v1\",kind=\"Pod\",name=\"test-pod\",namespace=\"test-namespace\"} 1.000000",
-				"kube_customresource_pod_status_conditions{type=\"PodScheduled\",group=\"\",version=\"v1\",kind=\"Pod\",name=\"test-pod\",namespace=\"test-namespace\"} 0.000000",
-				"kube_customresource_pod_status_conditions{type=\"Ready\",group=\"\",version=\"v1\",kind=\"Pod\",name=\"test-pod\",namespace=\"test-namespace\"} 0.000000",
+				"kube_customresource_pod_status_conditions{type=\"ContainersReady\",group=\"\",version=\"v1\",kind=\"Pod\",name=\"test-pod\",namespace=\"test-namespace\"} 0",
+				"kube_customresource_pod_status_conditions{type=\"Initialized\",group=\"\",version=\"v1\",kind=\"Pod\",name=\"test-pod\",namespace=\"test-namespace\"} 1",
+				"kube_customresource_pod_status_conditions{type=\"PodReadyToStartContainers\",group=\"\",version=\"v1\",kind=\"Pod\",name=\"test-pod\",namespace=\"test-namespace\"} 1",
+				"kube_customresource_pod_status_conditions{type=\"PodScheduled\",group=\"\",version=\"v1\",kind=\"Pod\",name=\"test-pod\",namespace=\"test-namespace\"} 0",
+				"kube_customresource_pod_status_conditions{type=\"Ready\",group=\"\",version=\"v1\",kind=\"Pod\",name=\"test-pod\",namespace=\"test-namespace\"} 0",
 			}, "\n") + "\n",
 		},
 	}
@@ -972,48 +972,48 @@ func TestFamilyType_buildMetricStringLabelNames(t *testing.T) {
 			name:   "map keys that clash with the automatic labels are dropped, leading digits survive",
 			labels: []v1alpha1.Label{{Name: "_", Value: "o.metadata.labels"}},
 			value:  "1",
-			want:   `kube_customresource_f{_1_password="x",app="web",` + auto + "} 1.000000\n",
+			want:   `kube_customresource_f{_1_password="x",app="web",` + auto + "} 1\n",
 		},
 		{
 			name:   "nested maps sharing a key give one label",
 			labels: []v1alpha1.Label{{Name: "res", Value: "o.spec.resources"}},
 			value:  "1",
-			want:   `kube_customresource_f{rescpu="500m",` + auto + "} 1.000000\n",
+			want:   `kube_customresource_f{rescpu="500m",` + auto + "} 1\n",
 		},
 		{
 			name:   "a label that does not compile only drops that label",
 			labels: []v1alpha1.Label{{Name: "ok", Value: "o.metadata.name"}, {Name: "bad", Value: "o.spec.("}},
 			value:  "1",
-			want:   `kube_customresource_f{ok="p",` + auto + "} 1.000000\n",
+			want:   `kube_customresource_f{ok="p",` + auto + "} 1\n",
 		},
 		{
 			// Main gave no sample: the list had no scalar items, so the label's key was kept with none.
 			name:   "a list of maps label keeps the sample with the last map's keys",
 			labels: []v1alpha1.Label{{Name: "_", Value: "o.status.conditions"}},
 			value:  "1",
-			want:   `kube_customresource_f{reason="Err",status="False",type="Synced",` + auto + "} 1.000000\n",
+			want:   `kube_customresource_f{reason="Err",status="False",type="Synced",` + auto + "} 1\n",
 		},
 		{
 			// Main gives the same output: the last condition's keys win, the tags list expands alongside.
 			name:   "a list of maps keeps the last map's keys, as on main",
 			labels: []v1alpha1.Label{{Name: "_", Value: "o.status"}},
 			value:  "1",
-			want: `kube_customresource_f{reason="Err",status="False",type="Synced",_="a",` + auto + "} 1.000000\n" +
-				`kube_customresource_f{reason="Err",status="False",type="Synced",_="b",` + auto + "} 1.000000\n",
+			want: `kube_customresource_f{reason="Err",status="False",type="Synced",_="a",` + auto + "} 1\n" +
+				`kube_customresource_f{reason="Err",status="False",type="Synced",_="b",` + auto + "} 1\n",
 		},
 		{
 			// Main gives the same output: the map item leaves a gap, so only x is paired with a value.
 			name:   "a map item in a label list stops the list",
 			labels: []v1alpha1.Label{{Name: "n", Value: "o.spec.names"}},
 			value:  "o.spec.values",
-			want:   `kube_customresource_f{nk="v",n="x",` + auto + "} 1.000000\n",
+			want:   `kube_customresource_f{nk="v",n="x",` + auto + "} 1\n",
 		},
 		{
 			// The old CEL flattening gave the same output, because the last container's args replaced the first one's.
 			name:   "a list of maps label pairs the last map's keys with its own list",
 			labels: []v1alpha1.Label{{Name: "c", Value: "o.spec.containers"}},
 			value:  "1",
-			want:   `kube_customresource_f{cname="sidecar",c="--b",` + auto + "} 1.000000\n",
+			want:   `kube_customresource_f{cname="sidecar",c="--b",` + auto + "} 1\n",
 		},
 		{
 			// Every sample would have Synced's labels. Before #160 this also gave no samples.
@@ -1035,16 +1035,16 @@ func TestFamilyType_buildMetricStringLabelNames(t *testing.T) {
 			name:   "a list of maps label keeps its sample for a one item metric value",
 			labels: []v1alpha1.Label{{Name: "c", Value: "o.status.conditions"}},
 			value:  "o.spec.values.filter(v, v == 2)",
-			want:   `kube_customresource_f{creason="Err",cstatus="False",ctype="Synced",` + auto + "} 2.000000\n",
+			want:   `kube_customresource_f{creason="Err",cstatus="False",ctype="Synced",` + auto + "} 2\n",
 		},
 		{
 			// Before #160 this also wrote one sample per item, and that output is kept.
 			name:   "a scalar label alone keeps one sample per item of a list metric value",
 			labels: []v1alpha1.Label{{Name: "n", Value: "o.metadata.name"}},
 			value:  "o.spec.values",
-			want: `kube_customresource_f{n="p",` + auto + "} 1.000000\n" +
-				`kube_customresource_f{n="p",` + auto + "} 2.000000\n" +
-				`kube_customresource_f{n="p",` + auto + "} 3.000000\n",
+			want: `kube_customresource_f{n="p",` + auto + "} 1\n" +
+				`kube_customresource_f{n="p",` + auto + "} 2\n" +
+				`kube_customresource_f{n="p",` + auto + "} 3\n",
 		},
 	}
 

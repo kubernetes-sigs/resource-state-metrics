@@ -42,8 +42,8 @@ in:
 metrics:
   - "# HELP kube_customresource_bars_owner Owner of each Bar"
   - "# TYPE kube_customresource_bars_owner gauge"
-  - 'kube_customresource_bars_owner{owner="<nil>",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1.000000'
-  - 'kube_customresource_bars_owner{owner="<nil>",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1.000000'
+  - 'kube_customresource_bars_owner{owner="<nil>",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1'
+  - 'kube_customresource_bars_owner{owner="<nil>",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1'
 status:
   cardinality:
     total: 2

@@ -42,8 +42,8 @@ in:
 metrics:
   - "# HELP kube_customresource_bars_label_prefix Labels of each Bar through labelPrefix"
   - "# TYPE kube_customresource_bars_label_prefix gauge"
-  - 'kube_customresource_bars_label_prefix{label_bar="2",label_foo="1",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1.000000'
-  - 'kube_customresource_bars_label_prefix{label_bar="0",label_foo="0",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1.000000'
+  - 'kube_customresource_bars_label_prefix{label_bar="2",label_foo="1",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 1'
+  - 'kube_customresource_bars_label_prefix{label_bar="0",label_foo="0",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1'
 status:
   cardinality:
     total: 2
