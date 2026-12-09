@@ -176,9 +176,9 @@ func (c *Controller) Run(ctx context.Context, workers int) error {
 	c.requestDurationVec = promauto.With(registry).NewHistogramVec(prometheus.HistogramOpts{
 		Namespace: namespace,
 		Name:      "http_request_duration_seconds",
-		Help:      "A histogram of requests for the main server's metrics endpoint.",
+		Help:      "A histogram of request durations for the main server's /metrics and /external endpoints.",
 		Buckets:   prometheus.DefBuckets,
-	}, []string{"method", "code"})
+	}, []string{"handler", "method", "code"})
 
 	c.resourcesMonitored = promauto.With(registry).NewGaugeVec(prometheus.GaugeOpts{
 		Namespace: namespace,

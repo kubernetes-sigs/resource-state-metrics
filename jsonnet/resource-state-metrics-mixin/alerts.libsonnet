@@ -71,7 +71,7 @@
           {
             alert: 'ResourceStateMetricsHighRequestLatency',
             expr: |||
-              histogram_quantile(0.99, sum by (%(clusterLabel)s, le) (rate(resource_state_metrics_http_request_duration_seconds_bucket{%(resourceStateMetricsSelector)s}[5m]))) > 10
+              histogram_quantile(0.99, sum by (%(clusterLabel)s, handler, le) (rate(resource_state_metrics_http_request_duration_seconds_bucket{%(resourceStateMetricsSelector)s}[5m]))) > 10
             ||| % $._config,
             'for': '15m',
             labels: {
@@ -79,7 +79,7 @@
             },
             annotations: {
               summary: 'resource-state-metrics has high request latency.',
-              description: 'The 99th percentile latency for resource-state-metrics metric requests exceeds 10 seconds. This may cause scrape timeouts and missing metrics.',
+              description: 'The 99th percentile latency for resource-state-metrics {{ $labels.handler }} requests exceeds 10 seconds. This may cause scrape timeouts and missing metrics.',
             },
           },
           {
