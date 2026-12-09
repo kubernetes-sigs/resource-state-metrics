@@ -231,8 +231,7 @@ test_unit:
 	@$(GO) test -v -race $(shell go list ./... | \
 		grep -v "/generated" | \
 		grep -v "/signals" | \
-		grep -v "/tests" | \
-		grep -v "/version")
+		grep -v "/tests")
 
 .PHONY: test_e2e
 test_e2e:
