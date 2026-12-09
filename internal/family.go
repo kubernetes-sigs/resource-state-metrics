@@ -132,7 +132,9 @@ func generatePeripheralMetric(familyRawBuilder *strings.Builder, familyName stri
 	// [1]:https://github.com/prometheus/client_python/blob/8673912276bdca7ddbca5d163eb11422b546bffb/prometheus_client/registry.py#L76-L80
 	if kind == MetricKindCounter {
 		createdSampleName := kubeCustomResourcePrefix + strings.TrimSuffix(familyName, "_total") + "_created"
-		createdValue := fmt.Sprintf("%f", float64(createdAt.UnixNano())/1e9)
+		// Adding the fractional seconds to the whole seconds keeps e.g. .25 exact; dividing UnixNano by 1e9 does not.
+		createdSeconds := float64(createdAt.Unix()) + float64(createdAt.Nanosecond())/1e9
+		createdValue := strconv.FormatFloat(createdSeconds, 'g', -1, 64)
 
 		familyRawBuilder.WriteString("# HELP " + createdSampleName + " Time at which " + kubeCustomResourcePrefix + familyName + " was created.")
 		familyRawBuilder.WriteString("\n# TYPE " + createdSampleName + " " + string(MetricKindCounter))

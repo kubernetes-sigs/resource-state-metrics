@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 )
@@ -108,6 +109,34 @@ func TestWriteValue(t *testing.T) {
 			back, err := strconv.ParseFloat(strings.TrimSpace(writer.String()), 64)
 			if err != nil || (back != want && !(math.IsNaN(back) && math.IsNaN(want))) {
 				t.Errorf("writeValue(%q) = %q, does not round-trip: %v", tt.value, writer.String(), err)
+			}
+		})
+	}
+}
+
+// TestCreatedSampleValue checks that the _created sample, which is written without writeValue, uses the same number
+// format as every other sample. The golden-rule tests compare values numerically, so they would not notice.
+func TestCreatedSampleValue(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		createdAt time.Time
+		expected  string
+	}{
+		{createdAt: time.Unix(0, 0), expected: "kube_customresource_f_created 0"},
+		{createdAt: time.Unix(1765269234, 250000000), expected: "kube_customresource_f_created 1.76526923425e+09"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.expected, func(t *testing.T) {
+			t.Parallel()
+
+			var writer strings.Builder
+
+			generatePeripheralMetric(&writer, "f_total", MetricKindCounter, tt.createdAt)
+
+			if got := writer.String(); !strings.HasSuffix(got, "\n"+tt.expected) {
+				t.Errorf("_created sample = %q, want it to end with %q", got, tt.expected)
 			}
 		})
 	}
