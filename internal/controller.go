@@ -270,9 +270,13 @@ func (c *Controller) Run(ctx context.Context, workers int) error {
 	selfAddr := net.JoinHostPort(*c.options.SelfHost, strconv.Itoa(*c.options.SelfPort))
 	mainAddr := net.JoinHostPort(*c.options.MainHost, strconv.Itoa(*c.options.MainPort))
 
-	writeTimeout := time.Duration(*c.options.HTTPWriteTimeout) * time.Second
-	self := newSelfServer(selfAddr, writeTimeout).build(ctx, c.kubeclientset, registry)
-	main := newMainServer(mainAddr, writeTimeout, *c.options.Kubeconfig, &c.stores, c.requestDurationVec).
+	timeouts := serverTimeouts{
+		read:  time.Duration(*c.options.HTTPReadTimeout) * time.Second,
+		write: time.Duration(*c.options.HTTPWriteTimeout) * time.Second,
+		idle:  time.Duration(*c.options.HTTPIdleTimeout) * time.Second,
+	}
+	self := newSelfServer(selfAddr, timeouts).build(ctx, c.kubeclientset, registry)
+	main := newMainServer(mainAddr, timeouts, *c.options.Kubeconfig, &c.stores, c.requestDurationVec).
 		build(ctx, c.kubeclientset, registry)
 
 	logger.V(1).Info("Starting workers")

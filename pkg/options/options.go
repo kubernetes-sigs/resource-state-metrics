@@ -35,6 +35,8 @@ var (
 	registeredCELCostLimit               *uint64
 	registeredCELTimeout                 *int
 	registeredGlobalCardinalityLimit     *int64
+	registeredHTTPIdleTimeout            *int
+	registeredHTTPReadTimeout            *int
 	registeredHTTPWriteTimeout           *int
 	registeredKubeconfig                 *string
 	registeredMainHost                   *string
@@ -55,6 +57,8 @@ const (
 	celCostLimitFlagName               = "cel-cost-limit"
 	celTimeoutFlagName                 = "cel-timeout-seconds"
 	globalCardinalityLimitFlagName     = "global-cardinality-limit"
+	httpIdleTimeoutFlagName            = "http-idle-timeout-seconds"
+	httpReadTimeoutFlagName            = "http-read-timeout-seconds"
 	httpWriteTimeoutFlagName           = "http-write-timeout-seconds" //nolint:gosec // G101: a flag name, not a credential.
 	kubeconfigFlagName                 = "kubeconfig"
 	mainHostFlagName                   = "main-host"
@@ -72,6 +76,8 @@ const (
 	CELDefaultCostLimit               = 1e5
 	CELDefaultTimeout                 = 5
 	DefaultGlobalCardinalityLimit     = 0      // unlimited
+	DefaultHTTPIdleTimeout            = 300    // seconds
+	DefaultHTTPReadTimeout            = 60     // seconds
 	DefaultHTTPWriteTimeout           = 60     // seconds
 	DefaultListenHost                 = "::"   // any IPv4/6 host address
 	DefaultResourceCardinalityDefault = 100000 // total allowed samples per RMM
@@ -88,6 +94,8 @@ type Options struct {
 	CELCostLimit               *uint64
 	CELTimeout                 *int
 	GlobalCardinalityLimit     *int64
+	HTTPIdleTimeout            *int
+	HTTPReadTimeout            *int
 	HTTPWriteTimeout           *int
 	Kubeconfig                 *string
 	MainHost                   *string
@@ -126,6 +134,9 @@ func (o *Options) Read() {
 		registeredCELTimeout = flag.Int(celTimeoutFlagName, CELDefaultTimeout, "Maximum time in seconds for CEL expression evaluation. This timeout enforces a wall-clock limit on query execution to prevent slow expressions from blocking metric generation. Increase if complex legitimate queries timeout.")
 		//nolint:lll
 		registeredGlobalCardinalityLimit = flag.Int64(globalCardinalityLimitFlagName, DefaultGlobalCardinalityLimit, "Maximum total cardinality across all RMM resources. 0 means unlimited. When exceeded, all metric generation is cut off.")
+		//nolint:lll
+		registeredHTTPIdleTimeout = flag.Int(httpIdleTimeoutFlagName, DefaultHTTPIdleTimeout, "Maximum time in seconds the main and self servers keep an idle keep-alive connection open, waiting for its next request. Keep it at or above the idle timeout of your scrape clients, so the server is not the side that closes their connections.")
+		registeredHTTPReadTimeout = flag.Int(httpReadTimeoutFlagName, DefaultHTTPReadTimeout, "Maximum time in seconds the main and self servers may take to read an entire request, including its body.")
 		//nolint:lll
 		registeredHTTPWriteTimeout = flag.Int(httpWriteTimeoutFlagName, DefaultHTTPWriteTimeout, "Maximum time in seconds the main and self servers may take to write a response. A scrape holds each store's read lock while it writes, so this bounds how long a client that stops reading can block that store's updates. Increase if large scrapes over slow links are cut off.")
 		registeredKubeconfig = flag.String(kubeconfigFlagName, os.Getenv("KUBECONFIG"), "Path to a kubeconfig. Only required if out-of-cluster.")
@@ -177,6 +188,8 @@ func (o *Options) Read() {
 	o.CELCostLimit = registeredCELCostLimit
 	o.CELTimeout = registeredCELTimeout
 	o.GlobalCardinalityLimit = registeredGlobalCardinalityLimit
+	o.HTTPIdleTimeout = registeredHTTPIdleTimeout
+	o.HTTPReadTimeout = registeredHTTPReadTimeout
 	o.HTTPWriteTimeout = registeredHTTPWriteTimeout
 	o.Kubeconfig = registeredKubeconfig
 	o.MainHost = registeredMainHost
@@ -221,7 +234,7 @@ func validateFlag(name, value string) error {
 		if valueInt <= 0 || valueInt > 60 {
 			return fmt.Errorf("%s must be between 1 and 60 seconds", name)
 		}
-	case httpWriteTimeoutFlagName:
+	case httpIdleTimeoutFlagName, httpReadTimeoutFlagName, httpWriteTimeoutFlagName:
 		return validatePositiveSeconds(name, value)
 	case starlarkMaxStepsFlagName:
 		valueInt, err := strconv.Atoi(value)

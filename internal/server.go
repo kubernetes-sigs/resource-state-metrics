@@ -53,24 +53,32 @@ type server interface {
 	build(ctx context.Context, client kubernetes.Interface, gatherer prometheus.Gatherer) *http.Server
 }
 
+// serverTimeouts bounds how long a connection may be held by a slow or idle client.
+type serverTimeouts struct {
+	// read bounds reading an entire request, including its body.
+	read time.Duration
+	// write bounds writing a response. The metrics writer holds each store's read lock while it writes, so without a
+	// bound a client that stops reading would block that store's updates, and every scrape queued behind them,
+	// indefinitely. pprof extends it for profiles itself.
+	write time.Duration
+	// idle bounds how long a keep-alive connection is kept open waiting for its next request.
+	idle time.Duration
+}
+
 // selfServer implements the server interface, and exposes telemetry metrics.
 type selfServer struct {
 	promHTTPLogger
 	// addr is the http.Server address to listen on.
-	addr string
-	// writeTimeout bounds how long writing a response may take; pprof extends it for profiles itself.
-	writeTimeout time.Duration
+	addr     string
+	timeouts serverTimeouts
 }
 
 // mainServer implements the server interface, and exposes resource metrics.
 type mainServer struct {
 	promHTTPLogger
 	// addr is the http.Server address to listen on.
-	addr string
-	// writeTimeout bounds how long writing a response may take. The metrics writer holds each store's read lock while
-	// it writes, so without a bound a client that stops reading would block that store's updates, and every scrape
-	// queued behind them, indefinitely.
-	writeTimeout time.Duration
+	addr     string
+	timeouts serverTimeouts
 	// stores is the thread-safe map of currently active stores per resource.
 	stores *sync.Map
 	// requestsDurationVec is a histogram denoting the request durations for the /metrics and /external endpoints, with
@@ -89,22 +97,22 @@ var _ server = &selfServer{}
 var _ server = &mainServer{}
 
 // newSelfServer returns a new selfServer.
-func newSelfServer(addr string, writeTimeout time.Duration) *selfServer {
+func newSelfServer(addr string, timeouts serverTimeouts) *selfServer {
 	return &selfServer{
 		promHTTPLogger: promHTTPLogger{"self"},
 		addr:           addr,
-		writeTimeout:   writeTimeout,
+		timeouts:       timeouts,
 	}
 }
 
 // newMainServer returns a new mainServer.
 func newMainServer(
-	addr string, writeTimeout time.Duration, kubeconfig string, stores *sync.Map, requestsDurationVec prometheus.ObserverVec,
+	addr string, timeouts serverTimeouts, kubeconfig string, stores *sync.Map, requestsDurationVec prometheus.ObserverVec,
 ) *mainServer {
 	return &mainServer{
 		promHTTPLogger:      promHTTPLogger{"main"},
 		addr:                addr,
-		writeTimeout:        writeTimeout,
+		timeouts:            timeouts,
 		kubeconfig:          kubeconfig,
 		stores:              stores,
 		requestsDurationVec: requestsDurationVec,
@@ -142,7 +150,7 @@ func (s *selfServer) build(ctx context.Context, client kubernetes.Interface, gat
 	readyzProber := newReadyz(s.source)
 	mux.Handle(readyzProber.text(), readyzProber.probe(ctx, logger, client))
 
-	return newHTTPServer(s.source, s.addr, s.writeTimeout, mux)
+	return newHTTPServer(s.source, s.addr, s.timeouts, mux)
 }
 
 // Build sets up the mainServer with the given gatherer.
@@ -224,16 +232,18 @@ func (s *mainServer) build(ctx context.Context, client kubernetes.Interface, _ p
 	livezProber := newLivez(s.source)
 	mux.Handle(livezProber.text(), livezProber.probe(ctx, logger, client))
 
-	return newHTTPServer(s.source, s.addr, s.writeTimeout, mux)
+	return newHTTPServer(s.source, s.addr, s.timeouts, mux)
 }
 
 // newHTTPServer returns the http.Server both servers use, so their timeouts stay the same.
-func newHTTPServer(source, addr string, writeTimeout time.Duration, handler http.Handler) *http.Server {
+func newHTTPServer(source, addr string, timeouts serverTimeouts, handler http.Handler) *http.Server {
 	return &http.Server{
 		ErrorLog:          log.New(os.Stdout, source, log.LstdFlags|log.Lshortfile),
 		Handler:           handler,
 		ReadHeaderTimeout: readHeaderTimeout,
-		WriteTimeout:      writeTimeout,
+		ReadTimeout:       timeouts.read,
+		WriteTimeout:      timeouts.write,
+		IdleTimeout:       timeouts.idle,
 		Addr:              addr,
 	}
 }
