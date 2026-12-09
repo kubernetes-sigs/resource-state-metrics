@@ -69,3 +69,32 @@ func TestMainServer_RequestDurationPerHandler(t *testing.T) {
 		}
 	}
 }
+
+// TestRequestDurationBuckets_AboveAlertThreshold checks that the production buckets keep a request slower than the
+// ResourceStateMetricsHighRequestLatency threshold out of the +Inf bucket. histogram_quantile never returns more than
+// the highest finite bucket, so without a finite bucket above the threshold the alert could never fire.
+func TestRequestDurationBuckets_AboveAlertThreshold(t *testing.T) {
+	t.Parallel()
+
+	const alertThreshold = 10.0 // Seconds, as in jsonnet/resource-state-metrics-mixin/alerts.libsonnet.
+
+	histogram := prometheus.NewHistogram(prometheus.HistogramOpts{
+		Name:    "test_http_request_duration_seconds",
+		Help:    "Test histogram with the production request duration buckets.",
+		Buckets: requestDurationBuckets,
+	})
+	histogram.Observe(2 * alertThreshold)
+
+	observed := &dto.Metric{}
+	if err := histogram.Write(observed); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, bucket := range observed.GetHistogram().GetBucket() {
+		if bucket.GetUpperBound() > alertThreshold && bucket.GetCumulativeCount() == 1 {
+			return
+		}
+	}
+
+	t.Errorf("a %gs request falls into no finite bucket above %gs, buckets: %v", 2*alertThreshold, alertThreshold, requestDurationBuckets)
+}
