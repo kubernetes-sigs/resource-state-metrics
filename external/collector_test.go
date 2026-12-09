@@ -271,6 +271,20 @@ func TestCollectorsType_BuildAndWrite(t *testing.T) {
 	}
 }
 
+func TestCollectorsType_BuildTwice(t *testing.T) {
+	t.Parallel()
+
+	registry := &CollectorsType{}
+	fakes := singleCollector(t)
+	registry.Register(fakes[0])
+
+	registry.Build(context.Background())
+	registry.Build(context.Background())
+
+	assertBuiltState(t, registry, fakes, 1, "")
+	assertWriteOutput(t, registry, false, []string{`name="pod-a"`})
+}
+
 func TestGetCollectors(t *testing.T) {
 	t.Parallel()
 
