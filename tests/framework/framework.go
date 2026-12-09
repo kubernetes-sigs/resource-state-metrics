@@ -173,7 +173,9 @@ func (f *Framework) Start(ctx context.Context, workers int) error {
 	}
 
 	f.Options = &options.Options{Workers: &workers}
-	f.Options.Read()
+	if err := f.Options.Read(); err != nil {
+		return fmt.Errorf("invalid options: %w", err)
+	}
 
 	// Allocate free ports dynamically to avoid conflicts between tests
 	mainPort, err := getFreePort(ctx)

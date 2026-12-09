@@ -43,7 +43,10 @@ func main() {
 	klog.InitFlags(flag.CommandLine)
 
 	options := options.NewOptions(logger)
-	options.Read()
+	if err := options.Read(); err != nil {
+		logger.Error(err, "Invalid options")
+		klog.FlushAndExit(klog.ExitFlushTimeout, 1)
+	}
 
 	// Set GOMEMLIMIT based on memory quota.
 	slogger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
