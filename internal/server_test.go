@@ -26,21 +26,24 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 )
 
-func TestMainServer_ExternalEndpoint(t *testing.T) {
-	t.Parallel()
-
+// newTestMainServer builds a main server over stores, with a fake API client and its own registry.
+func newTestMainServer(stores *sync.Map) *http.Server {
 	duration := prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name: "test_http_request_duration_seconds",
 		Help: "Test histogram for main server request durations.",
 	}, []string{"handler", "method", "code"})
 
-	var stores sync.Map
-
-	srv := newMainServer("127.0.0.1:0", "", &stores, duration).build(
+	return newMainServer("127.0.0.1:0", "", stores, duration).build(
 		context.Background(),
 		fake.NewSimpleClientset(),
 		prometheus.NewRegistry(),
 	)
+}
+
+func TestMainServer_ExternalEndpoint(t *testing.T) {
+	t.Parallel()
+
+	srv := newTestMainServer(&sync.Map{})
 	if srv == nil {
 		t.Fatal("mainServer.build returned nil")
 	}

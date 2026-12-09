@@ -26,21 +26,9 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes/fake"
 )
-
-func newTimeoutTestMainServer(stores *sync.Map) *http.Server {
-	duration := prometheus.NewHistogramVec(prometheus.HistogramOpts{
-		Name: "test_http_request_duration_seconds",
-		Help: "Test histogram for main server request durations.",
-	}, []string{"method", "code"})
-
-	return newMainServer("127.0.0.1:0", "", stores, duration).build(
-		context.Background(),
-		fake.NewSimpleClientset(),
-		prometheus.NewRegistry(),
-	)
-}
 
 func TestServers_WriteTimeout(t *testing.T) {
 	t.Parallel()
@@ -50,7 +38,7 @@ func TestServers_WriteTimeout(t *testing.T) {
 		t.Fatal("selfServer.build returned nil")
 	}
 
-	for name, srv := range map[string]*http.Server{"main": newTimeoutTestMainServer(&sync.Map{}), "self": self} {
+	for name, srv := range map[string]*http.Server{"main": newTestMainServer(&sync.Map{}), "self": self} {
 		if srv.WriteTimeout != writeTimeout {
 			t.Errorf("%s server WriteTimeout = %v, want %v", name, srv.WriteTimeout, writeTimeout)
 		}
@@ -72,7 +60,7 @@ func TestMainServer_StalledClientReleasesStore(t *testing.T) {
 
 	stores.Store("stores", []*StoreType{store})
 
-	srv := newTimeoutTestMainServer(&stores)
+	srv := newTestMainServer(&stores)
 	srv.WriteTimeout = 200 * time.Millisecond
 
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
@@ -97,14 +85,16 @@ func TestMainServer_StalledClientReleasesStore(t *testing.T) {
 	}
 
 	// Wait until the handler holds the store's read lock.
-	for deadline := time.Now().Add(5 * time.Second); store.mutex.TryLock(); {
-		store.mutex.Unlock()
+	if err := wait.PollUntilContextTimeout(t.Context(), 10*time.Millisecond, 5*time.Second, true, func(context.Context) (bool, error) {
+		if store.mutex.TryLock() {
+			store.mutex.Unlock()
 
-		if time.Now().After(deadline) {
-			t.Fatal("the scrape never took the store's read lock")
+			return false, nil
 		}
 
-		time.Sleep(10 * time.Millisecond)
+		return true, nil
+	}); err != nil {
+		t.Fatal("the scrape never took the store's read lock")
 	}
 
 	locked := make(chan struct{})

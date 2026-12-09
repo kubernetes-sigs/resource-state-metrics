@@ -137,13 +137,7 @@ func (s *selfServer) build(ctx context.Context, client kubernetes.Interface, gat
 	readyzProber := newReadyz(s.source)
 	mux.Handle(readyzProber.text(), readyzProber.probe(ctx, logger, client))
 
-	return &http.Server{
-		ErrorLog:          log.New(os.Stdout, s.source, log.LstdFlags|log.Lshortfile),
-		Handler:           mux,
-		ReadHeaderTimeout: readHeaderTimeout,
-		WriteTimeout:      writeTimeout,
-		Addr:              s.addr,
-	}
+	return newHTTPServer(s.source, s.addr, mux)
 }
 
 // Build sets up the mainServer with the given gatherer.
@@ -225,12 +219,17 @@ func (s *mainServer) build(ctx context.Context, client kubernetes.Interface, _ p
 	livezProber := newLivez(s.source)
 	mux.Handle(livezProber.text(), livezProber.probe(ctx, logger, client))
 
+	return newHTTPServer(s.source, s.addr, mux)
+}
+
+// newHTTPServer returns the http.Server both servers use, so their timeouts stay the same.
+func newHTTPServer(source, addr string, handler http.Handler) *http.Server {
 	return &http.Server{
-		ErrorLog:          log.New(os.Stdout, s.source, log.LstdFlags|log.Lshortfile),
-		Handler:           mux,
+		ErrorLog:          log.New(os.Stdout, source, log.LstdFlags|log.Lshortfile),
+		Handler:           handler,
 		ReadHeaderTimeout: readHeaderTimeout,
 		WriteTimeout:      writeTimeout,
-		Addr:              s.addr,
+		Addr:              addr,
 	}
 }
 
