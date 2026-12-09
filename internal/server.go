@@ -38,11 +38,6 @@ import (
 const (
 	// readHeaderTimeout bounds how long the server waits for request headers before closing the connection.
 	readHeaderTimeout = 5 * time.Second
-
-	// writeTimeout bounds how long writing a response may take. The metrics writer holds each store's read lock while
-	// it writes, so without a bound a client that stops reading would block that store's updates, and every scrape
-	// queued behind them, indefinitely. It is well above usual scrape timeouts; pprof extends it for profiles itself.
-	writeTimeout = 60 * time.Second
 )
 
 // negotiableFormats lists the exposition formats served on metrics endpoints, in order of preference.
@@ -63,6 +58,8 @@ type selfServer struct {
 	promHTTPLogger
 	// addr is the http.Server address to listen on.
 	addr string
+	// writeTimeout bounds how long writing a response may take; pprof extends it for profiles itself.
+	writeTimeout time.Duration
 }
 
 // mainServer implements the server interface, and exposes resource metrics.
@@ -70,6 +67,10 @@ type mainServer struct {
 	promHTTPLogger
 	// addr is the http.Server address to listen on.
 	addr string
+	// writeTimeout bounds how long writing a response may take. The metrics writer holds each store's read lock while
+	// it writes, so without a bound a client that stops reading would block that store's updates, and every scrape
+	// queued behind them, indefinitely.
+	writeTimeout time.Duration
 	// stores is the thread-safe map of currently active stores per resource.
 	stores *sync.Map
 	// requestsDurationVec is a histogram denoting the request durations for the /metrics and /external endpoints, with
@@ -88,18 +89,22 @@ var _ server = &selfServer{}
 var _ server = &mainServer{}
 
 // newSelfServer returns a new selfServer.
-func newSelfServer(addr string) *selfServer {
+func newSelfServer(addr string, writeTimeout time.Duration) *selfServer {
 	return &selfServer{
 		promHTTPLogger: promHTTPLogger{"self"},
 		addr:           addr,
+		writeTimeout:   writeTimeout,
 	}
 }
 
 // newMainServer returns a new mainServer.
-func newMainServer(addr, kubeconfig string, stores *sync.Map, requestsDurationVec prometheus.ObserverVec) *mainServer {
+func newMainServer(
+	addr string, writeTimeout time.Duration, kubeconfig string, stores *sync.Map, requestsDurationVec prometheus.ObserverVec,
+) *mainServer {
 	return &mainServer{
 		promHTTPLogger:      promHTTPLogger{"main"},
 		addr:                addr,
+		writeTimeout:        writeTimeout,
 		kubeconfig:          kubeconfig,
 		stores:              stores,
 		requestsDurationVec: requestsDurationVec,
@@ -137,7 +142,7 @@ func (s *selfServer) build(ctx context.Context, client kubernetes.Interface, gat
 	readyzProber := newReadyz(s.source)
 	mux.Handle(readyzProber.text(), readyzProber.probe(ctx, logger, client))
 
-	return newHTTPServer(s.source, s.addr, mux)
+	return newHTTPServer(s.source, s.addr, s.writeTimeout, mux)
 }
 
 // Build sets up the mainServer with the given gatherer.
@@ -219,11 +224,11 @@ func (s *mainServer) build(ctx context.Context, client kubernetes.Interface, _ p
 	livezProber := newLivez(s.source)
 	mux.Handle(livezProber.text(), livezProber.probe(ctx, logger, client))
 
-	return newHTTPServer(s.source, s.addr, mux)
+	return newHTTPServer(s.source, s.addr, s.writeTimeout, mux)
 }
 
 // newHTTPServer returns the http.Server both servers use, so their timeouts stay the same.
-func newHTTPServer(source, addr string, handler http.Handler) *http.Server {
+func newHTTPServer(source, addr string, writeTimeout time.Duration, handler http.Handler) *http.Server {
 	return &http.Server{
 		ErrorLog:          log.New(os.Stdout, source, log.LstdFlags|log.Lshortfile),
 		Handler:           handler,

@@ -72,6 +72,11 @@ func TestValidateFlag(t *testing.T) {
 		{name: "cel timeout negative", flag: celTimeoutFlagName, value: "-1", wantErr: "must be between 1 and 300"},
 		{name: "cel timeout too large", flag: celTimeoutFlagName, value: "301", wantErr: "must be between 1 and 300"},
 		{name: "cel timeout not a number", flag: celTimeoutFlagName, value: "abc", wantErr: "invalid value"},
+		{name: "http write timeout valid", flag: httpWriteTimeoutFlagName, value: "60", wantErr: ""},
+		{name: "http write timeout lower bound", flag: httpWriteTimeoutFlagName, value: "1", wantErr: ""},
+		{name: "http write timeout zero", flag: httpWriteTimeoutFlagName, value: "0", wantErr: "must be at least 1 second"},
+		{name: "http write timeout negative", flag: httpWriteTimeoutFlagName, value: "-1", wantErr: "must be at least 1 second"},
+		{name: "http write timeout not a number", flag: httpWriteTimeoutFlagName, value: "abc", wantErr: "invalid value"},
 
 		// cardinality-warning-ratio
 		{name: "ratio valid", flag: cardinalityWarningRatioFlagName, value: "0.8", wantErr: ""},

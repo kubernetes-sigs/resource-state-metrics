@@ -30,17 +30,18 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 )
 
+// TestServers_WriteTimeout checks that both servers apply the configured WriteTimeout.
 func TestServers_WriteTimeout(t *testing.T) {
 	t.Parallel()
 
-	self := newSelfServer("127.0.0.1:0").build(context.Background(), fake.NewSimpleClientset(), prometheus.NewRegistry())
+	self := newSelfServer("127.0.0.1:0", testWriteTimeout).build(context.Background(), fake.NewSimpleClientset(), prometheus.NewRegistry())
 	if self == nil {
 		t.Fatal("selfServer.build returned nil")
 	}
 
 	for name, srv := range map[string]*http.Server{"main": newTestMainServer(&sync.Map{}), "self": self} {
-		if srv.WriteTimeout != writeTimeout {
-			t.Errorf("%s server WriteTimeout = %v, want %v", name, srv.WriteTimeout, writeTimeout)
+		if srv.WriteTimeout != testWriteTimeout {
+			t.Errorf("%s server WriteTimeout = %v, want %v", name, srv.WriteTimeout, testWriteTimeout)
 		}
 	}
 }

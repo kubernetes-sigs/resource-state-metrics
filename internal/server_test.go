@@ -21,10 +21,14 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/client-go/kubernetes/fake"
 )
+
+// testWriteTimeout is the WriteTimeout of servers built in tests.
+const testWriteTimeout = time.Minute
 
 // newTestMainServer builds a main server over stores, with a fake API client and its own registry.
 func newTestMainServer(stores *sync.Map) *http.Server {
@@ -33,7 +37,7 @@ func newTestMainServer(stores *sync.Map) *http.Server {
 		Help: "Test histogram for main server request durations.",
 	}, []string{"handler", "method", "code"})
 
-	return newMainServer("127.0.0.1:0", "", stores, duration).build(
+	return newMainServer("127.0.0.1:0", testWriteTimeout, "", stores, duration).build(
 		context.Background(),
 		fake.NewSimpleClientset(),
 		prometheus.NewRegistry(),
