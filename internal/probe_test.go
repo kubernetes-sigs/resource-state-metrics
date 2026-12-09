@@ -128,8 +128,62 @@ func TestProbes_StalledAPI(t *testing.T) {
 				if rec.Code != http.StatusServiceUnavailable {
 					t.Fatalf("GET %s status = %d, want %d", prober.text(), rec.Code, http.StatusServiceUnavailable)
 				}
-			case <-time.After(probeTimeout + time.Second):
+			// Well within probeTimeout, so only the caller's cancellation can end the probe in time.
+			case <-time.After(probeTimeout / 2):
 				t.Fatalf("GET %s still blocked after the request was canceled", prober.text())
+			}
+		})
+	}
+}
+
+// roundTripperFunc adapts a function to http.RoundTripper.
+type roundTripperFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripperFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
+
+// TestProbes_APIRequestDeadline checks that the probe bounds its API request by probeTimeout when the caller set no
+// deadline, e.g. when kubelet's timeoutSeconds is longer.
+func TestProbes_APIRequestDeadline(t *testing.T) {
+	t.Parallel()
+
+	api := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	t.Cleanup(api.Close)
+
+	for _, prober := range []probe{newHealthz("test"), newReadyz("test")} {
+		t.Run(strings.TrimPrefix(prober.text(), "/"), func(t *testing.T) {
+			t.Parallel()
+
+			deadlines := make(chan time.Time, 1)
+			config := &rest.Config{Host: api.URL, WrapTransport: func(next http.RoundTripper) http.RoundTripper {
+				return roundTripperFunc(func(request *http.Request) (*http.Response, error) {
+					deadline, ok := request.Context().Deadline()
+					if !ok {
+						t.Errorf("GET %s: the API request has no deadline", prober.text())
+					}
+
+					deadlines <- deadline
+
+					return next.RoundTrip(request)
+				})
+			}}
+
+			client, err := kubernetes.NewForConfig(config)
+			if err != nil {
+				t.Fatalf("kubernetes.NewForConfig: %v", err)
+			}
+
+			start := time.Now()
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, prober.text(), nil)
+
+			if rec := serveProbe(t, prober, klog.Background(), client, req); rec.Code != http.StatusOK {
+				t.Fatalf("GET %s status = %d, want %d", prober.text(), rec.Code, http.StatusOK)
+			}
+
+			end := time.Now()
+
+			// The probe sets its deadline while it runs, so it lies probeTimeout after a moment between start and end.
+			if deadline := <-deadlines; deadline.Before(start.Add(probeTimeout)) || deadline.After(end.Add(probeTimeout)) {
+				t.Errorf("GET %s: API request deadline is %v after the probe started, want %v", prober.text(), deadline.Sub(start), probeTimeout)
 			}
 		})
 	}
