@@ -182,3 +182,37 @@ func exposition(t *testing.T, family v1alpha1.Family, spec map[string]any) strin
 
 	return builder.String()
 }
+
+// TestStarlarkInvalidSampleLeavesNoPartialLine checks that a sample rejected while it is written (here a negative
+// counter value) is dropped whole, so the other samples still form a valid exposition.
+func TestStarlarkInvalidSampleLeavesNoPartialLine(t *testing.T) {
+	t.Parallel()
+
+	family := v1alpha1.Family{
+		Name:     "test_total",
+		Help:     "test_help",
+		Resolver: v1alpha1.ResolverTypeStarlark,
+		Starlark: &v1alpha1.StarlarkConfig{
+			Script: `families = [family(name="test_total", help="test_help", kind="counter", samples=[` +
+				`metric(labels={"a": "1"}, value=-1.0), metric(labels={"a": "2"}, value=1.0)])]`,
+		},
+	}
+
+	got := exposition(t, family, map[string]any{})
+
+	parser := expfmt.NewTextParser(model.LegacyValidation)
+
+	parsed, err := parser.TextToMetricFamilies(strings.NewReader(got))
+	if err != nil {
+		t.Fatalf("exposition does not parse: %v\n%s", err, got)
+	}
+
+	metrics := parsed["kube_customresource_test_total"].GetMetric()
+	if len(metrics) != 1 {
+		t.Fatalf("got %d samples, want only the valid one\n%s", len(metrics), got)
+	}
+
+	if !strings.Contains(got, `{a="2",`) {
+		t.Errorf("exposition is missing the valid sample\n%s", got)
+	}
+}
