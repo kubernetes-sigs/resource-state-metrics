@@ -211,6 +211,8 @@ spec:
                                         `if not ts: continue` before calling it.
                                       - label_prefix(prefix, labels): Prefix and sanitize a label dict's keys
                                       - metric(labels, value): Create a sample with labels dict and float value
+                                        Integer label values are written as exact decimals up to 1024 bits (about 300
+                                        digits); a larger integer fails the evaluation.
                                       - family(name, help, kind, samples): Create a family with list of samples
                                     minLength: 1
                                     type: string
