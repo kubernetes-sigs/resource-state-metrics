@@ -16,6 +16,7 @@ limitations under the License.
 package internal
 
 import (
+	"bufio"
 	"context"
 	"net"
 	"net/http"
@@ -26,7 +27,6 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
@@ -79,22 +79,29 @@ func TestMainServer_StalledClientReleasesStore(t *testing.T) {
 
 	t.Cleanup(func() { _ = conn.Close() })
 
-	// Request the metrics, then never read the response.
+	// Request the metrics and read the response header, which the server sends only once the handler writes the body
+	// under the store's read lock. Then stop reading, so the rest of the write blocks with the lock held.
 	if _, err := conn.Write([]byte("GET /metrics HTTP/1.1\r\nHost: test\r\nAccept: text/plain\r\n\r\n")); err != nil {
 		t.Fatal(err)
 	}
 
-	// Wait until the handler holds the store's read lock.
-	if err := wait.PollUntilContextTimeout(t.Context(), 10*time.Millisecond, 5*time.Second, true, func(context.Context) (bool, error) {
-		if store.mutex.TryLock() {
-			store.mutex.Unlock()
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
 
-			return false, nil
-		}
+	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("the scrape never started its response: %v", err)
+	}
 
-		return true, nil
-	}); err != nil {
-		t.Fatal("the scrape never took the store's read lock")
+	// Closing the body drains it, so close the connection first; reading the body here would end the stall.
+	t.Cleanup(func() {
+		_ = conn.Close()
+		_ = response.Body.Close()
+	})
+
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("GET /metrics status = %d, want %d", response.StatusCode, http.StatusOK)
 	}
 
 	locked := make(chan struct{})
