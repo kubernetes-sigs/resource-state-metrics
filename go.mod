@@ -2,6 +2,8 @@ module github.com/kubernetes-sigs/resource-state-metrics
 
 go 1.26.0
 
+toolchain go1.27.5
+
 require (
 	cel.dev/cel-go v0.33.4
 	github.com/KimMachineGun/automemlimit v1.0.2
