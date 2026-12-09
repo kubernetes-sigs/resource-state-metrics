@@ -38,6 +38,11 @@ import (
 const (
 	// readHeaderTimeout bounds how long the server waits for request headers before closing the connection.
 	readHeaderTimeout = 5 * time.Second
+
+	// writeTimeout bounds how long writing a response may take. The metrics writer holds each store's read lock while
+	// it writes, so without a bound a client that stops reading would block that store's updates, and every scrape
+	// queued behind them, indefinitely. It is well above usual scrape timeouts; pprof extends it for profiles itself.
+	writeTimeout = 60 * time.Second
 )
 
 // negotiableFormats lists the exposition formats served on metrics endpoints, in order of preference.
@@ -136,6 +141,7 @@ func (s *selfServer) build(ctx context.Context, client kubernetes.Interface, gat
 		ErrorLog:          log.New(os.Stdout, s.source, log.LstdFlags|log.Lshortfile),
 		Handler:           mux,
 		ReadHeaderTimeout: readHeaderTimeout,
+		WriteTimeout:      writeTimeout,
 		Addr:              s.addr,
 	}
 }
@@ -223,6 +229,7 @@ func (s *mainServer) build(ctx context.Context, client kubernetes.Interface, _ p
 		ErrorLog:          log.New(os.Stdout, s.source, log.LstdFlags|log.Lshortfile),
 		Handler:           mux,
 		ReadHeaderTimeout: readHeaderTimeout,
+		WriteTimeout:      writeTimeout,
 		Addr:              s.addr,
 	}
 }
