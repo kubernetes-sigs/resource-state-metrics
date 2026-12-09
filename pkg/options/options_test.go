@@ -146,7 +146,7 @@ func TestApplyOverrides(t *testing.T) {
 		args    []string
 		env     map[string]string
 		wantErr []string
-		check   func(t *testing.T, flagSet *flag.FlagSet)
+		want    map[string]string // flag name -> final value
 	}{
 		{
 			name: "defaults are valid",
@@ -154,25 +154,13 @@ func TestApplyOverrides(t *testing.T) {
 		{
 			name: "an environment variable overrides an unset flag",
 			env:  map[string]string{"RSM_CEL_TIMEOUT_SECONDS": "7"},
-			check: func(t *testing.T, flagSet *flag.FlagSet) {
-				t.Helper()
-
-				if got := flagSet.Lookup(celTimeoutFlagName).Value.String(); got != "7" {
-					t.Errorf("%s = %s, want 7", celTimeoutFlagName, got)
-				}
-			},
+			want: map[string]string{celTimeoutFlagName: "7"},
 		},
 		{
 			name: "a flag set to its default value still beats the environment",
 			args: []string{"--" + celTimeoutFlagName, "5"},
 			env:  map[string]string{"RSM_CEL_TIMEOUT_SECONDS": "7"},
-			check: func(t *testing.T, flagSet *flag.FlagSet) {
-				t.Helper()
-
-				if got := flagSet.Lookup(celTimeoutFlagName).Value.String(); got != "5" {
-					t.Errorf("%s = %s, want 5", celTimeoutFlagName, got)
-				}
-			},
+			want: map[string]string{celTimeoutFlagName: "5"},
 		},
 		{
 			name:    "an invalid command-line value is rejected",
@@ -229,8 +217,10 @@ func TestApplyOverrides(t *testing.T) {
 				}
 			}
 
-			if testCase.check != nil {
-				testCase.check(t, flagSet)
+			for name, want := range testCase.want {
+				if got := flagSet.Lookup(name).Value.String(); got != want {
+					t.Errorf("%s = %s, want %s", name, got, want)
+				}
 			}
 		})
 	}
