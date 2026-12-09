@@ -91,13 +91,18 @@ func (l livez) text() string {
 // API reachability is covered by /readyz and /healthz instead.
 func (l livez) probe(logger klog.Logger, _ kubernetes.Interface) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-
-		n, err := w.Write([]byte(http.StatusText(http.StatusOK)))
-		if err != nil {
-			logger.Error(err, fmt.Sprintf("error writing response after %d bytes", n), "probeType", l.text(), "source", l.server())
-		}
+		writeStatus(w, http.StatusOK, logger, l)
 	})
+}
+
+// writeStatus writes code and its status text, and logs a failed write.
+func writeStatus(w http.ResponseWriter, code int, logger klog.Logger, p probe) {
+	w.WriteHeader(code)
+
+	n, err := w.Write([]byte(http.StatusText(code)))
+	if err != nil {
+		logger.Error(err, fmt.Sprintf("error writing response after %d bytes", n), "probeType", p.text(), "source", p.server())
+	}
 }
 
 // readyz implements the probe interface.
@@ -141,23 +146,11 @@ func genericProbe(prober probe, logger klog.Logger, client kubernetes.Interface)
 			got.StatusCode(&statusCode)
 			logger.Error(probeErr, "probe failed", "statusCode", statusCode, "probeType", prober.text(), "source", prober.server())
 
-			writer.WriteHeader(http.StatusServiceUnavailable)
-
-			n, err := writer.Write([]byte(http.StatusText(http.StatusServiceUnavailable)))
-			if err != nil {
-				logger.Error(err, fmt.Sprintf("error writing response after %d bytes", n), "probeType", prober.text(), "source", prober.server())
-			}
+			writeStatus(writer, http.StatusServiceUnavailable, logger, prober)
 
 			return
 		}
 
-		writer.WriteHeader(http.StatusOK)
-
-		n, err := writer.Write([]byte(http.StatusText(http.StatusOK)))
-		if err != nil {
-			logger.Error(err, fmt.Sprintf("error writing response after %d bytes", n), "probeType", prober.text(), "source", prober.server())
-
-			return
-		}
+		writeStatus(writer, http.StatusOK, logger, prober)
 	})
 }

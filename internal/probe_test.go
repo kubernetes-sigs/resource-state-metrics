@@ -44,13 +44,7 @@ func newAPIClient(t *testing.T, handler http.HandlerFunc) kubernetes.Interface {
 	return client
 }
 
-func serveProbe(t *testing.T, p probe, client kubernetes.Interface, req *http.Request) *httptest.ResponseRecorder {
-	t.Helper()
-
-	return serveProbeWithLogger(t, p, klog.Background(), client, req)
-}
-
-func serveProbeWithLogger(
+func serveProbe(
 	t *testing.T,
 	p probe,
 	logger klog.Logger,
@@ -88,7 +82,7 @@ func TestProbes_UnhealthyAPI(t *testing.T) {
 			t.Parallel()
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, testCase.probe.text(), nil)
-			rec := serveProbe(t, testCase.probe, client, req)
+			rec := serveProbe(t, testCase.probe, klog.Background(), client, req)
 
 			if rec.Code != testCase.wantStatus {
 				t.Fatalf("GET %s status = %d, want %d", testCase.probe.text(), rec.Code, testCase.wantStatus)
@@ -127,7 +121,7 @@ func TestProbes_StalledAPI(t *testing.T) {
 
 			done := make(chan *httptest.ResponseRecorder)
 
-			go func() { done <- serveProbe(t, prober, client, req) }()
+			go func() { done <- serveProbe(t, prober, klog.Background(), client, req) }()
 
 			select {
 			case rec := <-done:
@@ -157,7 +151,7 @@ func TestProbes_LogAPIError(t *testing.T) {
 	prober := newHealthz("test")
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, prober.text(), nil)
 
-	if rec := serveProbeWithLogger(t, prober, logger, client, req); rec.Code != http.StatusServiceUnavailable {
+	if rec := serveProbe(t, prober, logger, client, req); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("GET %s status = %d, want %d", prober.text(), rec.Code, http.StatusServiceUnavailable)
 	}
 
