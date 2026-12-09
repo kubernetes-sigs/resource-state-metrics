@@ -48,3 +48,23 @@ updates:
       starlark:
         patterns:
           - "go.starlark.net"
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    assignees:
+      - "rexagod"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    assignees:
+      - "rexagod"
+    groups:
+      docker:
+        patterns:
+          - "*"
