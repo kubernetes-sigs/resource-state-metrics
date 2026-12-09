@@ -12,32 +12,111 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 ---
-reviews:
-  auto_review:
-    enabled: false
-  high_level_summary: false
-  review_status: false
-  commit_status: false
-  suggested_labels: false
-  suggested_reviewers: false
-  sequence_diagrams: false
-  related_issues: false
-  related_prs: false
-  assess_linked_issues: false
-  finishing_touches:
-    docstrings:
-      enabled: false
-    unit_tests:
-      enabled: false
-    simplify:
-      enabled: false
-    autofix:
-      enabled: false
-# Disable CodeRabbit entirely.
-# The app cannot be removed from this repository, so this config
-# turns off every feature surface it exposes.
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "en-US"
 
-chat:
-  auto_reply: false
+reviews:
+  profile: "chill"
+  request_changes_workflow: false
+  high_level_summary: true
+  poem: false
+  review_status: true
+  collapse_walkthrough: false
+
+  # Generated code is checked by `make verify_generated`, not by review.
+  path_filters:
+    - "!pkg/generated/**"
+    - "!**/zz_generated.*.go"
+
+  path_instructions:
+    - path: "pkg/apis/**/*.go"
+      instructions: |
+        These are the `ResourceMetricsMonitor` API types. Its CRD is generated from them.
+        1. **Compatibility**: Flag any change that breaks existing `ResourceMetricsMonitor` objects, even though the API
+           is `v1alpha1`. This includes removing or renaming a field or JSON tag, changing a field's type, making an
+           optional field required, or tightening validation markers so that stored objects stop validating.
+        2. **Generated artifacts**: A change to types or `+kubebuilder` markers must come with the regenerated
+           `manifests/custom-resource-definition.yaml` (`make manifests`), `pkg/generated/` and `zz_generated.deepcopy.go`
+           (`make codegen`), and `jsonnet/manifests/` (`make jsonnet_manifests`).
+        3. **Validation**: Limits that protect the controller, such as `cardinalityLimit`, need validation markers or
+           defaulting, so that a missing or negative value cannot disable them.
+    - path: "internal/**/*.go"
+      instructions: |
+        When reviewing metric generation and exposition (excluding `*_test.go`), check that one bad object, sample or
+        label can never break the whole scrape:
+        1. **Exposition**: Every generated metric name starts with `kube_customresource_`. Every sample carries the
+           auto-injected `group`, `version`, `kind`, `name` and `namespace` labels, so a user-supplied label must not
+           repeat one of them or another label. Label values and HELP text must be escaped with `valueEscaper`, and a
+           sample that fails must leave no partial line, duplicate series or stray HELP/TYPE header behind.
+        2. **Counters**: Counter family names end in `_total`. Their samples must not be negative or NaN, and they get a
+           `_created` sample.
+        3. **Concurrency**: Writes to `/metrics` and `/external` hold store read locks while writing to the network, so
+           flag anything that holds a lock longer, takes a write lock on the scrape path, or reads a store without its
+           lock.
+        4. **Cardinality**: New label sources must stay bounded and respect the configured `cardinalityLimit`. Flag
+           labels taken from raw error messages, timestamps or other free-form, unbounded values.
+        5. **Controller**: Watches, informers and goroutines started for a `ResourceMetricsMonitor` must stop when it is
+           deleted or changed, and on shutdown.
+    - path: "pkg/resolver/**/*.go"
+      instructions: |
+        Resolvers evaluate CEL and Starlark expressions written by users in `ResourceMetricsMonitor` objects, so treat
+        their input as untrusted:
+        1. A bad expression or object must return an error and never panic or block the controller.
+        2. Evaluation must stay bounded by the existing limits (`--cel-timeout-seconds`, the CEL cost limit,
+           `--starlark-max-steps`). Flag new builtins or code paths that bypass them.
+        3. Numbers must keep their exact value when turned into label values or samples.
+        4. The CEL, Starlark and unstructured resolvers should behave the same for the same object where they overlap.
+    - path: "external/**/*.go"
+      instructions: |
+        External collectors reuse kube-state-metrics generators and are served on `/external`. Check that collectors
+        are built and registered once, that their stores are released on shutdown, and that `Register` never re-enters
+        the registry's lock.
+    - path: "jsonnet/**"
+      instructions: |
+        The `jsonnet/` sources generate `jsonnet/manifests/` and, together with the API types, `manifests/`. A change to
+        the sources must come with the output of `make jsonnet_manifests`, and generated files must not be edited by
+        hand. For alerts and dashboards in the mixin, check that the PromQL uses metric and label names the controller
+        actually exposes, that `histogram_quantile` thresholds are below the histogram's highest finite bucket, and that
+        alert descriptions render as intended.
+    - path: "manifests/**"
+      instructions: |
+        These manifests are generated (`make manifests`, `make jsonnet_manifests`). Flag changes that have no matching
+        change in `pkg/apis/` or `jsonnet/`, and RBAC rules broader than the controller needs.
+    - path: "**/*_test.go"
+      instructions: |
+        If tests are changed, check carefully that no test was removed or weakened to make a change pass. New tests
+        should fail without the change they cover, and should not depend on timing or map iteration order.
+    - path: "tests/golden/**"
+      instructions: |
+        Golden files record the exact exposition output. Changes should come from regenerating them, and the PR
+        description should explain every difference in emitted metric names, labels or values.
+
+  pre_merge_checks:
+    custom_checks:
+      - name: "Generated Artifacts in Sync"
+        mode: "warning"
+        instructions: |
+          Pass if the PR changes neither `pkg/apis/`, `jsonnet/` nor `hack/` codegen scripts.
+          Otherwise, pass only if the PR also includes the regenerated outputs those inputs produce:
+          `manifests/`, `jsonnet/manifests/`, `pkg/generated/` and `zz_generated.deepcopy.go` as applicable.
+          Fail if a generated file is changed without a matching change to its source.
+      - name: "ResourceMetricsMonitor API Compatibility"
+        mode: "warning"
+        instructions: |
+          Pass if no field of the `ResourceMetricsMonitor` API in `pkg/apis/` is removed, renamed, retyped or made
+          required, and no validation is tightened.
+          Fail otherwise, unless the PR description explains the breaking change and how existing objects migrate.
+      - name: "Emitted Metrics Compatibility"
+        mode: "warning"
+        instructions: |
+          Pass if the PR does not change the names, types, labels or value formatting of metrics the controller exposes
+          on `/metrics`, `/external` or its self-metrics endpoint.
+          If it does, pass only if the PR description lists the change and its effect on cardinality and on existing
+          queries, alerts and dashboards (including the mixin in `jsonnet/`).
+
 knowledge_base:
-  opt_out: true
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - ".github/copilot-instructions.md"
+      - "CONTRIBUTING.md"
