@@ -18,20 +18,9 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-    open-pull-requests-limit: 10 # Increment this when adding to the allow list below.
+    open-pull-requests-limit: 10
     assignees:
       - "rexagod"
-    allow:
-      - dependency-name: "toolchain"
-      - dependency-name: "golang.org/x/*"
-      - dependency-name: "k8s.io/*"
-      - dependency-name: "sigs.k8s.io/*"
-      - dependency-name: "github.com/prometheus/*"
-      - dependency-name: "cel.dev/cel-go"
-      - dependency-name: "go.starlark.net"
-      - dependency-name: "github.com/KimMachineGun/automemlimit"
-      - dependency-name: "github.com/google/go-cmp"
-      - dependency-name: "github.com/iancoleman/strcase"
     groups:
       golang-x:
         patterns:
