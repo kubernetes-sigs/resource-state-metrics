@@ -68,14 +68,19 @@ BRANCH = $(shell git rev-parse --abbrev-ref HEAD)
 BUILD_DATE := $(shell date -u +'%Y-%m-%dT%H:%M:%SZ')
 GIT_COMMIT = $(shell git rev-parse --short HEAD)
 RUNNER = $(shell id -u -n)@$(shell hostname)
+# VERSION is the release version written into the generated manifests.
 VERSION = $(shell cat VERSION)
+# GIT_VERSION is the binary's version: the latest v* tag, with the commits since it and a -dirty suffix when the tree
+# has changes, e.g. v0.1.0-3-g1a2b3c4-dirty. Without git or tags it stays empty, and the binary falls back to the
+# version Go stamps into it.
+GIT_VERSION ?= $(shell git describe --tags --match 'v*' --dirty 2>/dev/null)
 GCFLAGS ?=
 LDFLAGS ?= -s -w \
 	-X ${COMMON}/version.Branch=${BRANCH} \
 	-X ${COMMON}/version.BuildDate=${BUILD_DATE} \
 	-X ${COMMON}/version.BuildUser=${RUNNER} \
 	-X ${COMMON}/version.Revision=${GIT_COMMIT} \
-	-X ${COMMON}/version.Version=v${VERSION} \
+	$(if $(GIT_VERSION),-X ${COMMON}/version.Version=$(GIT_VERSION)) \
 	$(if $(CREATED_AT_EPOCH),-X 'github.com/kubernetes-sigs/resource-state-metrics/internal.CreatedAtEpoch=$(CREATED_AT_EPOCH)')
 
 .PHONY: all

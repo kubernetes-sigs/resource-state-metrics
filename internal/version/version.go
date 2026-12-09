@@ -18,7 +18,9 @@ limitations under the License.
 package version
 
 import (
+	"runtime/debug"
 	"strings"
+	"sync"
 
 	"github.com/prometheus/common/version"
 	"golang.org/x/text/cases"
@@ -49,5 +51,31 @@ func (n name) ToSnakeCase() string {
 
 // Version returns the version metadata of the binary.
 func Version() string {
+	fillVersion()
+
 	return version.Print(ControllerName.String())
+}
+
+// Revision returns the VCS revision the binary was built from, or "" if it is unknown.
+func Revision() string {
+	return version.GetRevision()
+}
+
+// fillVersion sets the version, once, if the build did not. make sets it through -ldflags; any other build (go
+// build, go install) still has the module version that Go stamps into the binary from its VCS tag or from go
+// install's @version.
+var fillVersion = sync.OnceFunc(func() {
+	if version.Version == "" {
+		info, ok := debug.ReadBuildInfo()
+		version.Version = versionFromBuildInfo(info, ok)
+	}
+})
+
+// versionFromBuildInfo returns the main module's version from the build info, or "" if it has none.
+func versionFromBuildInfo(info *debug.BuildInfo, ok bool) string {
+	if !ok || info == nil || info.Main.Version == "(devel)" {
+		return ""
+	}
+
+	return info.Main.Version
 }
