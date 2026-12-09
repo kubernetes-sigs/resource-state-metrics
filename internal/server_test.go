@@ -45,7 +45,7 @@ func TestMainServer_ExternalEndpoint(t *testing.T) {
 		t.Fatal("mainServer.build returned nil")
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/external", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/external", nil)
 	// Prefer Prometheus text so an empty collector registry yields an empty
 	// body instead of an OpenMetrics `# EOF` trailer.
 	req.Header.Set("Accept", "text/plain")

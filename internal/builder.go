@@ -75,7 +75,7 @@ func buildStore(
 	warningRatio float64,
 ) *StoreType {
 	logger := klog.FromContext(ctx)
-	listerwatcher := buildLW(ctx, dynamicClientset, labelSelector, fieldSelector, gvkWithR.GroupVersionResource)
+	listerwatcher := buildLW(dynamicClientset, labelSelector, fieldSelector, gvkWithR.GroupVersionResource)
 	// Propagate CEL limits, metrics, and RMM identity to all families before
 	// buildMetricHeaders so that family.createdAt is set when buildHeaders runs.
 	familyCreatedAt := nowTime()
@@ -142,7 +142,6 @@ func startReflector(ctx context.Context, lw cache.ListerWatcher, gvkWithR gvkr, 
 }
 
 func buildLW(
-	ctx context.Context,
 	dynamicClientset dynamic.Interface,
 	labelSelector string,
 	fieldSelector string,
@@ -154,7 +153,8 @@ func buildLW(
 	}
 
 	listWatcher := &cache.ListWatch{
-		ListFunc: func(opts metav1.ListOptions) (runtime.Object, error) {
+		// The reflector passes a context that ends when it stops.
+		ListWithContextFunc: func(ctx context.Context, opts metav1.ListOptions) (runtime.Object, error) {
 			opts.LabelSelector = lwo.LabelSelector
 			opts.FieldSelector = lwo.FieldSelector
 
@@ -165,7 +165,7 @@ func buildLW(
 
 			return o, err
 		},
-		WatchFunc: func(opts metav1.ListOptions) (watch.Interface, error) {
+		WatchFuncWithContext: func(ctx context.Context, opts metav1.ListOptions) (watch.Interface, error) {
 			opts.LabelSelector = lwo.LabelSelector
 			opts.FieldSelector = lwo.FieldSelector
 
