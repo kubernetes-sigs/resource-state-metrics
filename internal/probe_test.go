@@ -16,200 +16,92 @@ limitations under the License.
 package internal
 
 import (
-	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/go-logr/logr/funcr"
-	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/rest"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	"k8s.io/klog/v2"
 )
 
-// newAPIClient returns a client for a fake API server that runs handler.
-func newAPIClient(t *testing.T, handler http.HandlerFunc) kubernetes.Interface {
-	t.Helper()
-
-	api := httptest.NewServer(handler)
-	t.Cleanup(api.Close)
-
-	client, err := kubernetes.NewForConfig(&rest.Config{Host: api.URL})
-	if err != nil {
-		t.Fatalf("kubernetes.NewForConfig: %v", err)
-	}
-
-	return client
-}
-
-func serveProbe(
-	t *testing.T,
-	p probe,
-	logger klog.Logger,
-	client kubernetes.Interface,
-	req *http.Request,
-) *httptest.ResponseRecorder {
+func serveProbe(t *testing.T, p probe, logger klog.Logger) *httptest.ResponseRecorder {
 	t.Helper()
 
 	rec := httptest.NewRecorder()
-	p.probe(logger, client).ServeHTTP(rec, req)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, p.text(), nil)
+	p.probe(logger).ServeHTTP(rec, req)
 
 	return rec
 }
 
-func TestProbes_UnhealthyAPI(t *testing.T) {
+// TestProbes_ServingProbesPass checks that /livez and /healthz pass without asking anything: an API server outage must
+// not restart the container, which cannot fix it.
+func TestProbes_ServingProbesPass(t *testing.T) {
 	t.Parallel()
 
-	client := newAPIClient(t, func(writer http.ResponseWriter, _ *http.Request) {
-		writer.WriteHeader(http.StatusInternalServerError)
-	})
-
-	tests := []struct {
-		probe      probe
-		wantStatus int
-	}{
-		// Liveness must not depend on the API server, or an API outage
-		// restarts every healthy exporter.
-		{probe: newLivez("test"), wantStatus: http.StatusOK},
-		{probe: newHealthz("test"), wantStatus: http.StatusServiceUnavailable},
-		{probe: newReadyz("test"), wantStatus: http.StatusServiceUnavailable},
-	}
-
-	for _, testCase := range tests {
-		t.Run(testCase.probe.text(), func(t *testing.T) {
-			t.Parallel()
-
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, testCase.probe.text(), nil)
-			rec := serveProbe(t, testCase.probe, klog.Background(), client, req)
-
-			if rec.Code != testCase.wantStatus {
-				t.Fatalf("GET %s status = %d, want %d", testCase.probe.text(), rec.Code, testCase.wantStatus)
-			}
-
-			if got, want := rec.Body.String(), http.StatusText(testCase.wantStatus); got != want {
-				t.Fatalf("GET %s body = %q, want %q", testCase.probe.text(), got, want)
-			}
-		})
-	}
-}
-
-func TestProbes_StalledAPI(t *testing.T) {
-	t.Parallel()
-
-	// The fake API server never answers until the test ends.
-	unblock := make(chan struct{})
-	client := newAPIClient(t, func(_ http.ResponseWriter, request *http.Request) {
-		select {
-		case <-unblock:
-		case <-request.Context().Done():
-		}
-	})
-	t.Cleanup(func() { close(unblock) })
-
-	for _, prober := range []probe{newHealthz("test"), newReadyz("test")} {
-		t.Run(prober.text(), func(t *testing.T) {
-			t.Parallel()
-
-			// The probe must give up when the caller does, e.g. when kubelet
-			// hits its timeoutSeconds.
-			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-			defer cancel()
-
-			req := httptest.NewRequestWithContext(ctx, http.MethodGet, prober.text(), nil)
-
-			done := make(chan *httptest.ResponseRecorder)
-
-			go func() { done <- serveProbe(t, prober, klog.Background(), client, req) }()
-
-			select {
-			case rec := <-done:
-				if rec.Code != http.StatusServiceUnavailable {
-					t.Fatalf("GET %s status = %d, want %d", prober.text(), rec.Code, http.StatusServiceUnavailable)
-				}
-			// Well within probeTimeout, so only the caller's cancellation can end the probe in time.
-			case <-time.After(probeTimeout / 2):
-				t.Fatalf("GET %s still blocked after the request was canceled", prober.text())
-			}
-		})
-	}
-}
-
-// roundTripperFunc adapts a function to http.RoundTripper.
-type roundTripperFunc func(*http.Request) (*http.Response, error)
-
-func (f roundTripperFunc) RoundTrip(request *http.Request) (*http.Response, error) { return f(request) }
-
-// TestProbes_APIRequestDeadline checks that the probe bounds its API request by probeTimeout when the caller set no
-// deadline, e.g. when kubelet's timeoutSeconds is longer.
-func TestProbes_APIRequestDeadline(t *testing.T) {
-	t.Parallel()
-
-	api := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	t.Cleanup(api.Close)
-
-	for _, prober := range []probe{newHealthz("test"), newReadyz("test")} {
+	for _, prober := range []probe{newLivez("test"), newHealthz("test")} {
 		t.Run(strings.TrimPrefix(prober.text(), "/"), func(t *testing.T) {
 			t.Parallel()
 
-			deadlines := make(chan time.Time, 1)
-			config := &rest.Config{Host: api.URL, WrapTransport: func(next http.RoundTripper) http.RoundTripper {
-				return roundTripperFunc(func(request *http.Request) (*http.Response, error) {
-					deadline, ok := request.Context().Deadline()
-					if !ok {
-						t.Errorf("GET %s: the API request has no deadline", prober.text())
-					}
-
-					deadlines <- deadline
-
-					return next.RoundTrip(request)
-				})
-			}}
-
-			client, err := kubernetes.NewForConfig(config)
-			if err != nil {
-				t.Fatalf("kubernetes.NewForConfig: %v", err)
-			}
-
-			start := time.Now()
-			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, prober.text(), nil)
-
-			if rec := serveProbe(t, prober, klog.Background(), client, req); rec.Code != http.StatusOK {
-				t.Fatalf("GET %s status = %d, want %d", prober.text(), rec.Code, http.StatusOK)
-			}
-
-			end := time.Now()
-
-			// The probe sets its deadline while it runs, so it lies probeTimeout after a moment between start and end.
-			if deadline := <-deadlines; deadline.Before(start.Add(probeTimeout)) || deadline.After(end.Add(probeTimeout)) {
-				t.Errorf("GET %s: API request deadline is %v after the probe started, want %v", prober.text(), deadline.Sub(start), probeTimeout)
+			rec := serveProbe(t, prober, klog.Background())
+			if rec.Code != http.StatusOK || rec.Body.String() != http.StatusText(http.StatusOK) {
+				t.Fatalf("GET %s = %d %q, want %d %q", prober.text(), rec.Code, rec.Body.String(), http.StatusOK, http.StatusText(http.StatusOK))
 			}
 		})
 	}
 }
 
-func TestProbes_LogAPIError(t *testing.T) {
+// gathererFunc adapts a function to prometheus.Gatherer.
+type gathererFunc func() ([]*dto.MetricFamily, error)
+
+func (f gathererFunc) Gather() ([]*dto.MetricFamily, error) { return f() }
+
+// TestReadyz checks that /readyz passes only while the telemetry registry gathers at least one metric, as in
+// kube-state-metrics.
+func TestReadyz(t *testing.T) {
 	t.Parallel()
 
-	client := newAPIClient(t, func(writer http.ResponseWriter, _ *http.Request) {
-		writer.WriteHeader(http.StatusForbidden)
-	})
+	withGauge := prometheus.NewRegistry()
+	withGauge.MustRegister(prometheus.NewGauge(prometheus.GaugeOpts{Name: "test_value", Help: "Test value."}))
 
-	var logs []string
+	// A vector without children gathers no metrics.
+	withEmptyVec := prometheus.NewRegistry()
+	withEmptyVec.MustRegister(prometheus.NewGaugeVec(prometheus.GaugeOpts{Name: "test_value", Help: "Test value."}, []string{"label"}))
 
-	logger := funcr.New(func(prefix, args string) {
-		logs = append(logs, prefix+" "+args)
-	}, funcr.Options{})
-
-	prober := newHealthz("test")
-	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, prober.text(), nil)
-
-	if rec := serveProbe(t, prober, logger, client, req); rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("GET %s status = %d, want %d", prober.text(), rec.Code, http.StatusServiceUnavailable)
+	tests := map[string]struct {
+		gatherer   prometheus.Gatherer
+		wantStatus int
+	}{
+		"a registered metric": {gatherer: withGauge, wantStatus: http.StatusOK},
+		"an empty registry":   {gatherer: prometheus.NewRegistry(), wantStatus: http.StatusServiceUnavailable},
+		"an empty vector":     {gatherer: withEmptyVec, wantStatus: http.StatusServiceUnavailable},
+		"a failing gather": {
+			gatherer:   gathererFunc(func() ([]*dto.MetricFamily, error) { return nil, errors.New("collector failed") }),
+			wantStatus: http.StatusServiceUnavailable,
+		},
 	}
 
-	if len(logs) != 1 || !strings.Contains(logs[0], `"msg"="probe failed"`) || !strings.Contains(logs[0], `"statusCode"=403`) {
-		t.Fatalf("logs = %q, want one \"probe failed\" entry with the API status code", logs)
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			var logs []string
+
+			logger := funcr.New(func(prefix, args string) { logs = append(logs, prefix+" "+args) }, funcr.Options{})
+
+			rec := serveProbe(t, newReadyz("test", test.gatherer), logger)
+			if rec.Code != test.wantStatus || rec.Body.String() != http.StatusText(test.wantStatus) {
+				t.Fatalf("GET /readyz = %d %q, want %d %q", rec.Code, rec.Body.String(), test.wantStatus, http.StatusText(test.wantStatus))
+			}
+
+			// A failure says why in the log; a pass logs nothing.
+			if failed := test.wantStatus != http.StatusOK; failed != (len(logs) == 1 && strings.Contains(logs[0], `"msg"="probe failed"`)) {
+				t.Errorf("logs = %q, want one \"probe failed\" entry: %t", logs, failed)
+			}
+		})
 	}
 }

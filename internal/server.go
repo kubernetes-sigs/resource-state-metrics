@@ -102,7 +102,7 @@ func newMainServer(addr, kubeconfig string, stores *sync.Map, requestsDurationVe
 }
 
 // Build sets up the selfServer with the given gatherer.
-func (s *selfServer) build(ctx context.Context, client kubernetes.Interface, gatherer prometheus.Gatherer) *http.Server {
+func (s *selfServer) build(ctx context.Context, _ kubernetes.Interface, gatherer prometheus.Gatherer) *http.Server {
 	logger := klog.FromContext(ctx)
 	mux := http.NewServeMux()
 
@@ -129,8 +129,8 @@ func (s *selfServer) build(ctx context.Context, client kubernetes.Interface, gat
 	mux.Handle("/metrics", metricsHandler)
 
 	// Handle the readyz path.
-	readyzProber := newReadyz(s.source)
-	mux.Handle(readyzProber.text(), readyzProber.probe(logger, client))
+	readyzProber := newReadyz(s.source, gatherer)
+	mux.Handle(readyzProber.text(), readyzProber.probe(logger))
 
 	return &http.Server{
 		ErrorLog:          log.New(os.Stdout, s.source, log.LstdFlags|log.Lshortfile),
@@ -141,7 +141,7 @@ func (s *selfServer) build(ctx context.Context, client kubernetes.Interface, gat
 }
 
 // Build sets up the mainServer with the given gatherer.
-func (s *mainServer) build(ctx context.Context, client kubernetes.Interface, _ prometheus.Gatherer) *http.Server {
+func (s *mainServer) build(ctx context.Context, _ kubernetes.Interface, _ prometheus.Gatherer) *http.Server {
 	logger := klog.FromContext(ctx)
 	mux := http.NewServeMux()
 
@@ -213,11 +213,11 @@ func (s *mainServer) build(ctx context.Context, client kubernetes.Interface, _ p
 
 	// Handle the healthz path.
 	healthzProber := newHealthz(s.source)
-	mux.Handle(healthzProber.text(), healthzProber.probe(logger, client))
+	mux.Handle(healthzProber.text(), healthzProber.probe(logger))
 
 	// Handle the livez path.
 	livezProber := newLivez(s.source)
-	mux.Handle(livezProber.text(), livezProber.probe(logger, client))
+	mux.Handle(livezProber.text(), livezProber.probe(logger))
 
 	return &http.Server{
 		ErrorLog:          log.New(os.Stdout, s.source, log.LstdFlags|log.Lshortfile),

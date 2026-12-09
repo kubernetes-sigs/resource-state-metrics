@@ -17,25 +17,27 @@ limitations under the License.
 package internal
 
 import (
-	"context"
+	"errors"
 	"fmt"
 	"net/http"
-	"time"
 
-	"k8s.io/client-go/kubernetes"
+	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/klog/v2"
 )
 
-// probeTimeout bounds each probe's request to the Kubernetes API. It stays
-// below the 5s timeoutSeconds of the shipped manifests, so a stalled API server
-// gets a 503 instead of a kubelet-side timeout.
-const probeTimeout = 4 * time.Second
+// The probes follow kube-state-metrics in answering locally, except that /livez does not ask the Kubernetes API either:
+//   - /livez (liveness) and /healthz report that the process is up and serving HTTP. The kubelet restarts containers
+//     whose liveness probe fails, and a restart cannot fix an unreachable API server; it only drops the informer
+//     caches, which then have to be listed again from an API server that is just recovering.
+//   - /readyz (readiness) reports that the telemetry registry gathers metrics, as kube-state-metrics does. It does not
+//     depend on the API either: an API outage hits every replica at once, so taking them out of the Service would leave
+//     no endpoint to scrape, not even for the last known state the stores still hold.
 
 // probe defines behaviours for a health-check probe.
 type probe interface {
 	server() string
 	text() string
-	probe(logger klog.Logger, client kubernetes.Interface) http.Handler
+	probe(logger klog.Logger) http.Handler
 }
 
 // healthz implements the probe interface.
@@ -59,8 +61,8 @@ func (h healthz) text() string {
 	return h.asString
 }
 
-func (h healthz) probe(logger klog.Logger, client kubernetes.Interface) http.Handler {
-	return genericProbe(h, logger, client)
+func (h healthz) probe(logger klog.Logger) http.Handler {
+	return serving(h, logger)
 }
 
 // livez implements the probe interface.
@@ -85,37 +87,24 @@ func (l livez) text() string {
 	return l.asString
 }
 
-// probe reports that the process is up and serving HTTP. It deliberately does
-// not ask the Kubernetes API: the kubelet restarts containers whose liveness
-// probe fails, and an API server outage must not restart healthy exporters.
-// API reachability is covered by /readyz and /healthz instead.
-func (l livez) probe(logger klog.Logger, _ kubernetes.Interface) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		writeStatus(w, http.StatusOK, logger, l)
-	})
-}
-
-// writeStatus writes code and its status text, and logs a failed write.
-func writeStatus(w http.ResponseWriter, code int, logger klog.Logger, p probe) {
-	w.WriteHeader(code)
-
-	n, err := w.Write([]byte(http.StatusText(code)))
-	if err != nil {
-		logger.Error(err, fmt.Sprintf("error writing response after %d bytes", n), "probeType", p.text(), "source", p.server())
-	}
+func (l livez) probe(logger klog.Logger) http.Handler {
+	return serving(l, logger)
 }
 
 // readyz implements the probe interface.
 type readyz struct {
 	source   string
 	asString string
+	// gatherer is the telemetry registry, which has to gather at least one metric for the probe to pass.
+	gatherer prometheus.Gatherer
 }
 
 // newReadyz returns a new readyz probe.
-func newReadyz(source string) probe {
+func newReadyz(source string, gatherer prometheus.Gatherer) probe {
 	return readyz{
 		source:   source,
 		asString: "/readyz",
+		gatherer: gatherer,
 	}
 }
 
@@ -127,30 +116,51 @@ func (r readyz) text() string {
 	return r.asString
 }
 
-func (r readyz) probe(logger klog.Logger, client kubernetes.Interface) http.Handler {
-	return genericProbe(r, logger, client)
-}
+// errNoMetrics reports a telemetry registry that gathered nothing.
+var errNoMetrics = errors.New("the telemetry registry gathered no metrics")
 
-// genericProbe returns an http.Handler that delegates probes to the Kubernetes API.
-// The API request is bound to the incoming request and to probeTimeout, so a
-// stalled API server cannot leave probe handlers blocked.
-func genericProbe(prober probe, logger klog.Logger, client kubernetes.Interface) http.Handler {
-	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		ctx, cancel := context.WithTimeout(request.Context(), probeTimeout)
-		defer cancel()
-
-		got := client.CoreV1().RESTClient().Get().AbsPath(prober.text()).Do(ctx)
-		if probeErr := got.Error(); probeErr != nil {
-			// The error text can be empty (e.g. a bare 403), so log the code too.
-			var statusCode int
-			got.StatusCode(&statusCode)
-			logger.Error(probeErr, "probe failed", "statusCode", statusCode, "probeType", prober.text(), "source", prober.server())
-
-			writeStatus(writer, http.StatusServiceUnavailable, logger, prober)
+func (r readyz) probe(logger klog.Logger) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if err := gathersMetrics(r.gatherer); err != nil {
+			logger.Error(err, "probe failed", "probeType", r.text(), "source", r.server())
+			writeStatus(w, http.StatusServiceUnavailable, logger, r)
 
 			return
 		}
 
-		writeStatus(writer, http.StatusOK, logger, prober)
+		writeStatus(w, http.StatusOK, logger, r)
 	})
+}
+
+// gathersMetrics returns an error unless gatherer gathers at least one metric.
+func gathersMetrics(gatherer prometheus.Gatherer) error {
+	families, err := gatherer.Gather()
+	if err != nil {
+		return fmt.Errorf("gathering metrics: %w", err)
+	}
+
+	for _, family := range families {
+		if len(family.GetMetric()) > 0 {
+			return nil
+		}
+	}
+
+	return errNoMetrics
+}
+
+// serving returns a handler that always reports p as passing: answering at all shows the process serves HTTP.
+func serving(p probe, logger klog.Logger) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		writeStatus(w, http.StatusOK, logger, p)
+	})
+}
+
+// writeStatus writes code and its status text, and logs a failed write.
+func writeStatus(w http.ResponseWriter, code int, logger klog.Logger, p probe) {
+	w.WriteHeader(code)
+
+	n, err := w.Write([]byte(http.StatusText(code)))
+	if err != nil {
+		logger.Error(err, fmt.Sprintf("error writing response after %d bytes", n), "probeType", p.text(), "source", p.server())
+	}
 }
