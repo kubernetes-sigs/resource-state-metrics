@@ -19,9 +19,11 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/go-logr/logr/funcr"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/klog/v2"
@@ -45,8 +47,20 @@ func newAPIClient(t *testing.T, handler http.HandlerFunc) kubernetes.Interface {
 func serveProbe(t *testing.T, p probe, client kubernetes.Interface, req *http.Request) *httptest.ResponseRecorder {
 	t.Helper()
 
+	return serveProbeWithLogger(t, p, klog.Background(), client, req)
+}
+
+func serveProbeWithLogger(
+	t *testing.T,
+	p probe,
+	logger klog.Logger,
+	client kubernetes.Interface,
+	req *http.Request,
+) *httptest.ResponseRecorder {
+	t.Helper()
+
 	rec := httptest.NewRecorder()
-	p.probe(klog.Background(), client).ServeHTTP(rec, req)
+	p.probe(logger, client).ServeHTTP(rec, req)
 
 	return rec
 }
@@ -123,5 +137,30 @@ func TestProbes_StalledAPI(t *testing.T) {
 				t.Fatalf("GET %s still blocked after the request was canceled", p.text())
 			}
 		})
+	}
+}
+
+func TestProbes_LogAPIError(t *testing.T) {
+	t.Parallel()
+
+	client := newAPIClient(t, func(writer http.ResponseWriter, _ *http.Request) {
+		writer.WriteHeader(http.StatusForbidden)
+	})
+
+	var logs []string
+
+	logger := funcr.New(func(prefix, args string) {
+		logs = append(logs, prefix+" "+args)
+	}, funcr.Options{})
+
+	prober := newHealthz("test")
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, prober.text(), nil)
+
+	if rec := serveProbeWithLogger(t, prober, logger, client, req); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("GET %s status = %d, want %d", prober.text(), rec.Code, http.StatusServiceUnavailable)
+	}
+
+	if len(logs) != 1 || !strings.Contains(logs[0], `"msg"="probe failed"`) || !strings.Contains(logs[0], `"statusCode"=403`) {
+		t.Fatalf("logs = %q, want one \"probe failed\" entry with the API status code", logs)
 	}
 }

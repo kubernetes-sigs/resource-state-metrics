@@ -130,15 +130,20 @@ func (r readyz) probe(logger klog.Logger, client kubernetes.Interface) http.Hand
 // The API request is bound to the incoming request and to probeTimeout, so a
 // stalled API server cannot leave probe handlers blocked.
 func genericProbe(prober probe, logger klog.Logger, client kubernetes.Interface) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ctx, cancel := context.WithTimeout(r.Context(), probeTimeout)
+	return http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		ctx, cancel := context.WithTimeout(request.Context(), probeTimeout)
 		defer cancel()
 
 		got := client.CoreV1().RESTClient().Get().AbsPath(prober.text()).Do(ctx)
-		if got.Error() != nil {
-			w.WriteHeader(http.StatusServiceUnavailable)
+		if probeErr := got.Error(); probeErr != nil {
+			// The error text can be empty (e.g. a bare 403), so log the code too.
+			var statusCode int
+			got.StatusCode(&statusCode)
+			logger.Error(probeErr, "probe failed", "statusCode", statusCode, "probeType", prober.text(), "source", prober.server())
 
-			n, err := w.Write([]byte(http.StatusText(http.StatusServiceUnavailable)))
+			writer.WriteHeader(http.StatusServiceUnavailable)
+
+			n, err := writer.Write([]byte(http.StatusText(http.StatusServiceUnavailable)))
 			if err != nil {
 				logger.Error(err, fmt.Sprintf("error writing response after %d bytes", n), "probeType", prober.text(), "source", prober.server())
 			}
@@ -146,9 +151,9 @@ func genericProbe(prober probe, logger klog.Logger, client kubernetes.Interface)
 			return
 		}
 
-		w.WriteHeader(http.StatusOK)
+		writer.WriteHeader(http.StatusOK)
 
-		n, err := w.Write([]byte(http.StatusText(http.StatusOK)))
+		n, err := writer.Write([]byte(http.StatusText(http.StatusOK)))
 		if err != nil {
 			logger.Error(err, fmt.Sprintf("error writing response after %d bytes", n), "probeType", prober.text(), "source", prober.server())
 
