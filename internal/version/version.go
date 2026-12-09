@@ -20,7 +20,6 @@ package version
 import (
 	"runtime/debug"
 	"strings"
-	"sync"
 
 	"github.com/prometheus/common/version"
 	"golang.org/x/text/cases"
@@ -51,8 +50,6 @@ func (n name) ToSnakeCase() string {
 
 // Version returns the version metadata of the binary.
 func Version() string {
-	fillVersion()
-
 	return version.Print(ControllerName.String())
 }
 
@@ -61,19 +58,19 @@ func Revision() string {
 	return version.GetRevision()
 }
 
-// fillVersion sets the version, once, if the build did not. make sets it through -ldflags; any other build (go
-// build, go install) still has the module version that Go stamps into the binary from its VCS tag or from go
-// install's @version.
-var fillVersion = sync.OnceFunc(func() {
+// FillVersion sets the version if the build did not; call it at startup, before anything reads the version. make
+// sets it through -ldflags; any other build (go build, go install) still has the module version that Go stamps into
+// the binary from its VCS tag or from go install's @version.
+func FillVersion() {
 	if version.Version == "" {
-		info, ok := debug.ReadBuildInfo()
-		version.Version = versionFromBuildInfo(info, ok)
+		info, _ := debug.ReadBuildInfo() // nil when there is none
+		version.Version = versionFromBuildInfo(info)
 	}
-})
+}
 
 // versionFromBuildInfo returns the main module's version from the build info, or "" if it has none.
-func versionFromBuildInfo(info *debug.BuildInfo, ok bool) string {
-	if !ok || info == nil || info.Main.Version == "(devel)" {
+func versionFromBuildInfo(info *debug.BuildInfo) string {
+	if info == nil || info.Main.Version == "(devel)" {
 		return ""
 	}
 

@@ -27,25 +27,23 @@ func TestVersionFromBuildInfo(t *testing.T) {
 	tests := []struct {
 		name string
 		info *debug.BuildInfo
-		ok   bool
 		want string
 	}{
-		{name: "tagged module", info: &debug.BuildInfo{Main: debug.Module{Version: "v0.2.0"}}, ok: true, want: "v0.2.0"},
+		{name: "tagged module", info: &debug.BuildInfo{Main: debug.Module{Version: "v0.2.0"}}, want: "v0.2.0"},
 		{
 			name: "commit after a tag",
 			info: &debug.BuildInfo{Main: debug.Module{Version: "v0.2.1-0.20261209083500-76385b88572f+dirty"}},
-			ok:   true,
 			want: "v0.2.1-0.20261209083500-76385b88572f+dirty",
 		},
-		{name: "no VCS information", info: &debug.BuildInfo{Main: debug.Module{Version: "(devel)"}}, ok: true, want: ""},
-		{name: "no build info", info: nil, ok: false, want: ""},
+		{name: "no VCS information", info: &debug.BuildInfo{Main: debug.Module{Version: "(devel)"}}, want: ""},
+		{name: "no build info", info: nil, want: ""},
 	}
 
 	for _, testCase := range tests {
 		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
 
-			if got := versionFromBuildInfo(testCase.info, testCase.ok); got != testCase.want {
+			if got := versionFromBuildInfo(testCase.info); got != testCase.want {
 				t.Errorf("versionFromBuildInfo() = %q, want %q", got, testCase.want)
 			}
 		})

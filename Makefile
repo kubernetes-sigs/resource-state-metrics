@@ -80,7 +80,7 @@ LDFLAGS ?= -s -w \
 	-X ${COMMON}/version.BuildDate=${BUILD_DATE} \
 	-X ${COMMON}/version.BuildUser=${RUNNER} \
 	-X ${COMMON}/version.Revision=${GIT_COMMIT} \
-	$(if $(GIT_VERSION),-X ${COMMON}/version.Version=$(GIT_VERSION)) \
+	-X ${COMMON}/version.Version=$(GIT_VERSION) \
 	$(if $(CREATED_AT_EPOCH),-X 'github.com/kubernetes-sigs/resource-state-metrics/internal.CreatedAtEpoch=$(CREATED_AT_EPOCH)')
 
 .PHONY: all

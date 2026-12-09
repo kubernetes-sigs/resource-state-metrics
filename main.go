@@ -46,6 +46,8 @@ func main() {
 	options := options.NewOptions(logger)
 	options.Read()
 
+	v.FillVersion()
+
 	// Print the version and quit, as kube-state-metrics does, whatever other flags are set.
 	if *options.Version {
 		fmt.Println(v.Version())
