@@ -48,7 +48,7 @@ func main() {
 	// Set GOMEMLIMIT based on memory quota.
 	slogger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
-	limit, err := memlimit.SetGoMemLimitWithOpts(
+	limit, err := memlimit.Set(
 		memlimit.WithLogger(slogger),
 		memlimit.WithRatio(*options.RatioGOMEMLIMIT),
 	)
