@@ -114,8 +114,8 @@ func TestProbes_StalledAPI(t *testing.T) {
 	})
 	t.Cleanup(func() { close(unblock) })
 
-	for _, p := range []probe{newHealthz("test"), newReadyz("test")} {
-		t.Run(p.text(), func(t *testing.T) {
+	for _, prober := range []probe{newHealthz("test"), newReadyz("test")} {
+		t.Run(prober.text(), func(t *testing.T) {
 			t.Parallel()
 
 			// The probe must give up when the caller does, e.g. when kubelet
@@ -123,18 +123,19 @@ func TestProbes_StalledAPI(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 			defer cancel()
 
-			req := httptest.NewRequestWithContext(ctx, http.MethodGet, p.text(), nil)
+			req := httptest.NewRequestWithContext(ctx, http.MethodGet, prober.text(), nil)
 
 			done := make(chan *httptest.ResponseRecorder)
-			go func() { done <- serveProbe(t, p, client, req) }()
+
+			go func() { done <- serveProbe(t, prober, client, req) }()
 
 			select {
 			case rec := <-done:
 				if rec.Code != http.StatusServiceUnavailable {
-					t.Fatalf("GET %s status = %d, want %d", p.text(), rec.Code, http.StatusServiceUnavailable)
+					t.Fatalf("GET %s status = %d, want %d", prober.text(), rec.Code, http.StatusServiceUnavailable)
 				}
 			case <-time.After(probeTimeout + time.Second):
-				t.Fatalf("GET %s still blocked after the request was canceled", p.text())
+				t.Fatalf("GET %s still blocked after the request was canceled", prober.text())
 			}
 		})
 	}
