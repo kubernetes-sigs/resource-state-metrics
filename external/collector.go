@@ -42,6 +42,7 @@ type CollectorsType struct {
 	kubeconfig      string
 	collectors      []collectors
 	builtCollectors []builtCollector
+	built           bool
 }
 
 // builtCollector pairs a built metrics store with the resource it exposes.
@@ -68,10 +69,18 @@ func (ct *CollectorsType) Register(c collectors) {
 	ct.collectors = append(ct.collectors, c)
 }
 
-// Build initializes all registered collectors.
+// Build initializes all registered collectors. Only the first call builds and
+// registers them; later calls are no-ops, so building more than one server
+// does not duplicate stores or register collectors twice.
 func (ct *CollectorsType) Build(ctx context.Context) {
 	ct.mu.Lock()
 	defer ct.mu.Unlock()
+
+	if ct.built {
+		return
+	}
+
+	ct.built = true
 
 	logger := klog.FromContext(ctx)
 
