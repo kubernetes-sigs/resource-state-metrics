@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
@@ -35,9 +36,6 @@ func TestMainServer_RequestDurationPerHandler(t *testing.T) {
 		Name: "test_http_request_duration_seconds",
 		Help: "Test histogram for main server request durations.",
 	}, []string{"handler", "method", "code"})
-
-	registry := prometheus.NewRegistry()
-	registry.MustRegister(duration)
 
 	srv := newMainServer("127.0.0.1:0", "", &sync.Map{}, duration).build(
 		context.Background(),
@@ -53,26 +51,21 @@ func TestMainServer_RequestDurationPerHandler(t *testing.T) {
 		}
 	}
 
-	families, err := registry.Gather()
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	got := map[string]uint64{}
-
-	for _, family := range families {
-		for _, metric := range family.GetMetric() {
-			for _, label := range metric.GetLabel() {
-				if label.GetName() == "handler" {
-					got[label.GetValue()] += metric.GetHistogram().GetSampleCount()
-				}
-			}
-		}
-	}
-
+	// Only successful requests count, so a broken endpoint cannot pass.
 	for path, count := range requests {
-		if got[path] != count {
-			t.Errorf("observations with handler=%q = %d, want %d (all: %v)", path, got[path], count, got)
+		observed := &dto.Metric{}
+
+		observer, ok := duration.WithLabelValues(path, "get", "200").(prometheus.Metric)
+		if !ok {
+			t.Fatal("histogram observer is not a prometheus.Metric")
+		}
+
+		if err := observer.Write(observed); err != nil {
+			t.Fatal(err)
+		}
+
+		if got := observed.GetHistogram().GetSampleCount(); got != count {
+			t.Errorf("successful requests with handler=%q = %d, want %d", path, got, count)
 		}
 	}
 }

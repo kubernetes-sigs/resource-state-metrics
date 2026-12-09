@@ -180,7 +180,13 @@ func (s *mainServer) build(ctx context.Context, client kubernetes.Interface, _ p
 			}
 		}
 	}
-	mux.Handle("/metrics", promhttp.InstrumentHandlerDuration(s.durationFor("/metrics"), metricsHandler(func(w http.ResponseWriter) {
+	// handle serves path, recording its request durations under its own "handler" label so endpoints can be told apart.
+	handle := func(path string, handler http.Handler) {
+		mux.Handle(path, promhttp.InstrumentHandlerDuration(
+			s.requestsDurationVec.MustCurryWith(prometheus.Labels{"handler": path}), handler))
+	}
+
+	handle("/metrics", metricsHandler(func(w http.ResponseWriter) {
 		s.stores.Range(func(_, value any) bool {
 			stores, ok := value.([]*StoreType)
 			if !ok {
@@ -196,14 +202,14 @@ func (s *mainServer) build(ctx context.Context, client kubernetes.Interface, _ p
 
 			return true
 		})
-	})))
+	}))
 
 	// Handle the external path.
 	externalCollectors := external.GetCollectors().SetKubeConfig(s.kubeconfig)
 	externalCollectors.Build(ctx)
-	mux.Handle("/external", promhttp.InstrumentHandlerDuration(s.durationFor("/external"), metricsHandler(func(w http.ResponseWriter) {
+	handle("/external", metricsHandler(func(w http.ResponseWriter) {
 		externalCollectors.Write(w)
-	})))
+	}))
 
 	// Handle the healthz path.
 	healthzProber := newHealthz(s.source)
@@ -219,12 +225,6 @@ func (s *mainServer) build(ctx context.Context, client kubernetes.Interface, _ p
 		ReadHeaderTimeout: readHeaderTimeout,
 		Addr:              s.addr,
 	}
-}
-
-// durationFor returns the request duration histogram with its "handler" label set to path, so each endpoint gets its
-// own series.
-func (s *mainServer) durationFor(path string) prometheus.ObserverVec {
-	return s.requestsDurationVec.MustCurryWith(prometheus.Labels{"handler": path})
 }
 
 // promHTTPLogger implements promhttp.Logger.
