@@ -55,7 +55,16 @@ func Version() string {
 
 // Revision returns the VCS revision the binary was built from, or "" if it is unknown.
 func Revision() string {
-	return version.GetRevision()
+	return knownRevision(version.GetRevision())
+}
+
+// knownRevision returns revision, or "" for the "unknown" that prometheus/common reports when it has none.
+func knownRevision(revision string) string {
+	if revision == "unknown" {
+		return ""
+	}
+
+	return revision
 }
 
 // FillVersion sets the version if the build did not; call it at startup, before anything reads the version. make

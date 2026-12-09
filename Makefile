@@ -69,8 +69,9 @@ BUILD_DATE := $(shell date -u +'%Y-%m-%dT%H:%M:%SZ')
 GIT_COMMIT = $(shell git rev-parse --short HEAD)
 RUNNER = $(shell id -u -n)@$(shell hostname)
 # VERSION is the release version written into the generated manifests. It defaults to the version they already carry,
-# so regenerating them keeps it; a release bumps it with `make generate VERSION=x.y.z`.
-VERSION ?= $(shell sed -n 's/^ *app\.kubernetes\.io\/version: *//p' jsonnet/manifests/deployment.yaml | head -n 1)
+# so regenerating them keeps it; a release bumps it with `make generate VERSION=x.y.z`. It is a plain assignment, so a
+# VERSION in the environment is ignored and only the command line overrides it.
+VERSION = $(shell sed -n 's/^ *app\.kubernetes\.io\/version: *//p' jsonnet/manifests/deployment.yaml | head -n 1)
 # GIT_VERSION is the binary's version: the latest v* tag, with the commits since it and a -dirty suffix when the tree
 # has changes, e.g. v0.1.0-3-g1a2b3c4-dirty. Without git or tags it stays empty, and the binary falls back to the
 # version Go stamps into it.
@@ -151,6 +152,7 @@ codegen:
 
 .PHONY: jsonnet_manifests
 jsonnet_manifests: manifests
+	@if [ -z "$(VERSION)" ]; then echo "VERSION is empty: no app.kubernetes.io/version in jsonnet/manifests/deployment.yaml. Restore it (git checkout jsonnet/manifests) or pass VERSION=x.y.z." >&2; exit 1; fi
 	@CONTROLLER_GEN_VERSION=$(CONTROLLER_GEN_VERSION) VERSION=$(VERSION) NAMESPACE=$(LOCAL_NAMESPACE) PROJECT_NAME=$(PROJECT_NAME) ./hack/generate-yamls-from-jsonnets.sh
 
 .PHONY: generate
