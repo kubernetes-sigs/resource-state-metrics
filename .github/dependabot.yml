@@ -19,8 +19,6 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 10
-    assignees:
-      - "rexagod"
     groups:
       golang-x:
         patterns:
@@ -44,8 +42,6 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-    assignees:
-      - "rexagod"
     groups:
       github-actions:
         patterns:
@@ -54,8 +50,6 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
-    assignees:
-      - "rexagod"
     groups:
       docker:
         patterns:
