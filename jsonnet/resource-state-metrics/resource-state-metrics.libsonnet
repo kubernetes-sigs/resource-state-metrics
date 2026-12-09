@@ -145,11 +145,11 @@
     local c = {
       name: 'resource-state-metrics',
       image: rsm.image,
+      // The ports are left at their defaults (9999 and 9998) rather than passed as flags, so RSM_MAIN_PORT and
+      // RSM_SELF_PORT can still change them: a flag given on the command line takes precedence over its variable.
       args: [
         '--main-host=0.0.0.0',
-        '--main-port=9999',
         '--self-host=0.0.0.0',
-        '--self-port=9998',
       ],
       ports: [
         { name: 'http-metrics', containerPort: 9999 },
