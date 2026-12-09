@@ -49,3 +49,28 @@ func TestVersionFromBuildInfo(t *testing.T) {
 		})
 	}
 }
+
+func TestKnownRevision(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		revision string
+		want     string
+	}{
+		{name: "set revision", revision: "1a2b3c4", want: "1a2b3c4"},
+		{name: "dirty revision", revision: "1a2b3c4-modified", want: "1a2b3c4-modified"},
+		{name: "unknown revision", revision: "unknown", want: ""},
+		{name: "empty revision", revision: "", want: ""},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			if got := knownRevision(testCase.revision); got != testCase.want {
+				t.Errorf("knownRevision(%q) = %q, want %q", testCase.revision, got, testCase.want)
+			}
+		})
+	}
+}
