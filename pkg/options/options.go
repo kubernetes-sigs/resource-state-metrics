@@ -17,8 +17,10 @@ limitations under the License.
 package options
 
 import (
+	"errors"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -30,6 +32,8 @@ import (
 // flagRegistration holds the registered flag values (shared across all Options instances).
 var (
 	flagOnce sync.Once
+	// errReadOptions is what the one Read that parsed the flags found wrong with them; later Reads return it too.
+	errReadOptions error
 	// Registered flag values.
 	registeredCardinalityWarningRatio    *float64
 	registeredCELCostLimit               *uint64
@@ -108,9 +112,10 @@ func NewOptions(logger klog.Logger) *Options {
 	}
 }
 
-// Read reads the command-line flags and applies overrides, if any.
+// Read reads the command-line flags and applies overrides, if any. It returns an error if any option, from the command
+// line, an environment variable or its default, is invalid.
 // This method is safe to call multiple times; flags are only registered once.
-func (o *Options) Read() {
+func (o *Options) Read() error {
 	// Register flags only once to avoid "flag redefined" panics when multiple
 	// Options instances call Read() (e.g., in parallel tests).
 	flagOnce.Do(func() {
@@ -140,30 +145,7 @@ func (o *Options) Read() {
 
 		flag.Parse()
 
-		// Respect overrides, this also helps in testing without setting the same defaults in a bunch of places.
-		flag.VisitAll(func(f *flag.Flag) {
-			// Don't override flags that have been set. Environment variables do not take precedence over command-line flags.
-			if f.Value.String() != f.DefValue {
-				err := validateFlag(f.Name, f.Value.String())
-				if err != nil {
-					panic(fmt.Sprintf("Invalid value for flag %s: %v", f.Name, err))
-				}
-
-				return
-			}
-
-			name := f.Name
-			overriderForOptionName := `RSM_` + strings.ReplaceAll(strings.ToUpper(name), "-", "_")
-
-			if value, ok := os.LookupEnv(overriderForOptionName); ok {
-				klog.V(1).Info(fmt.Sprintf("Overriding flag %s with %s=%s", name, overriderForOptionName, value))
-
-				err := flag.Set(name, value)
-				if err != nil {
-					panic(fmt.Sprintf("Failed to set flag %s to %s: %v", name, value, err))
-				}
-			}
-		})
+		errReadOptions = applyOverrides(flag.CommandLine, os.LookupEnv)
 	})
 
 	// Copy registered values to this Options instance
@@ -183,46 +165,90 @@ func (o *Options) Read() {
 	o.StarlarkTimeout = registeredStarlarkTimeout
 	o.Version = registeredVersion
 	o.Workers = registeredWorkers
+
+	return errReadOptions
+}
+
+// applyOverrides sets each flag that was not given on the command line from its RSM_<FLAG_NAME> environment variable,
+// if that is set, and then validates the final value of every flag. Command-line flags take precedence over
+// environment variables, even when set to their default value. All problems are returned together.
+func applyOverrides(flagSet *flag.FlagSet, lookupEnv func(string) (string, bool)) error {
+	setOnCommandLine := map[string]bool{}
+
+	flagSet.Visit(func(f *flag.Flag) {
+		setOnCommandLine[f.Name] = true
+	})
+
+	var errs []error
+
+	flagSet.VisitAll(func(f *flag.Flag) {
+		source := "--" + f.Name
+
+		if !setOnCommandLine[f.Name] {
+			overrider := `RSM_` + strings.ReplaceAll(strings.ToUpper(f.Name), "-", "_")
+
+			if value, ok := lookupEnv(overrider); ok {
+				klog.V(1).Info(fmt.Sprintf("Overriding flag %s with %s=%s", f.Name, overrider, value))
+
+				source = overrider
+
+				if err := flagSet.Set(f.Name, value); err != nil {
+					errs = append(errs, fmt.Errorf("%s: %w", source, err))
+
+					return
+				}
+			}
+		}
+
+		if err := validateFlag(f.Name, f.Value.String()); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", source, err))
+		}
+	})
+
+	return errors.Join(errs...)
 }
 
 func validateFlag(name, value string) error {
 	switch name {
 	case celTimeoutFlagName:
-		valueInt, err := strconv.Atoi(value)
-		if err != nil {
-			return fmt.Errorf("invalid value for %s: %w", name, err)
-		}
-
-		if valueInt <= 0 || valueInt > 300 {
-			return fmt.Errorf("%s must be between 1 and 300 seconds", name)
-		}
+		return validateInt(name, value, func(v int) bool { return v > 0 && v <= 300 }, "must be between 1 and 300 seconds")
 	case cardinalityWarningRatioFlagName:
-		valueFloat, err := strconv.ParseFloat(value, 64)
-		if err != nil {
-			return fmt.Errorf("invalid value for %s: %w", name, err)
-		}
-
-		if valueFloat < 0 || valueFloat > 1.0 {
-			return fmt.Errorf("%s must be between 0.0 and 1.0", name)
-		}
+		return validateFloat(name, value, func(v float64) bool { return v >= 0 && v <= 1.0 }, "must be between 0.0 and 1.0")
+	case ratioGOMEMLIMITFlagName:
+		// A ratio outside (0, 1], NaN included, would make automemlimit skip setting GOMEMLIMIT.
+		return validateFloat(name, value, func(v float64) bool { return v > 0 && v <= 1.0 }, "must be greater than 0.0 and at most 1.0")
 	case starlarkTimeoutFlagName:
-		valueInt, err := strconv.Atoi(value)
-		if err != nil {
-			return fmt.Errorf("invalid value for %s: %w", name, err)
-		}
-
-		if valueInt <= 0 || valueInt > 60 {
-			return fmt.Errorf("%s must be between 1 and 60 seconds", name)
-		}
+		return validateInt(name, value, func(v int) bool { return v > 0 && v <= 60 }, "must be between 1 and 60 seconds")
 	case starlarkMaxStepsFlagName:
-		valueInt, err := strconv.Atoi(value)
-		if err != nil {
-			return fmt.Errorf("invalid value for %s: %w", name, err)
-		}
+		return validateInt(name, value, func(v int) bool { return v >= minStarlarkMaxSteps }, fmt.Sprintf("must be at least %d", minStarlarkMaxSteps))
+	}
 
-		if valueInt < minStarlarkMaxSteps {
-			return fmt.Errorf("%s must be at least %d", name, minStarlarkMaxSteps)
-		}
+	return nil
+}
+
+// validateInt checks that value is an integer for which valid holds; rule describes the valid values.
+func validateInt(name, value string, valid func(int) bool, rule string) error {
+	valueInt, err := strconv.Atoi(value)
+	if err != nil {
+		return fmt.Errorf("invalid value for %s: %w", name, err)
+	}
+
+	if !valid(valueInt) {
+		return fmt.Errorf("%s %s", name, rule)
+	}
+
+	return nil
+}
+
+// validateFloat checks that value is a number other than NaN for which valid holds; rule describes the valid values.
+func validateFloat(name, value string, valid func(float64) bool, rule string) error {
+	valueFloat, err := strconv.ParseFloat(value, 64)
+	if err != nil {
+		return fmt.Errorf("invalid value for %s: %w", name, err)
+	}
+
+	if math.IsNaN(valueFloat) || !valid(valueFloat) {
+		return fmt.Errorf("%s %s", name, rule)
 	}
 
 	return nil
