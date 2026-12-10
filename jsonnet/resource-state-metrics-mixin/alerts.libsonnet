@@ -83,6 +83,42 @@
             },
           },
           {
+            alert: 'ResourceStateMetricsListErrors',
+            expr: |||
+              (
+                sum by (%(clusterLabel)s) (rate(resource_state_metrics_list_total{%(resourceStateMetricsSelector)s, result="error"}[5m]))
+                /
+                sum by (%(clusterLabel)s) (rate(resource_state_metrics_list_total{%(resourceStateMetricsSelector)s}[5m]))
+              ) > 0.01
+            ||| % $._config,
+            'for': '15m',
+            labels: {
+              severity: 'critical',
+            },
+            annotations: {
+              summary: 'resource-state-metrics is experiencing errors in list operations.',
+              description: 'resource-state-metrics is failing more than 1% of its list calls to the Kubernetes API. Its stores may no longer be updated, so it may be exposing stale metrics for the resources it watches.',
+            },
+          },
+          {
+            alert: 'ResourceStateMetricsWatchErrors',
+            expr: |||
+              (
+                sum by (%(clusterLabel)s) (rate(resource_state_metrics_watch_total{%(resourceStateMetricsSelector)s, result="error"}[5m]))
+                /
+                sum by (%(clusterLabel)s) (rate(resource_state_metrics_watch_total{%(resourceStateMetricsSelector)s}[5m]))
+              ) > 0.01
+            ||| % $._config,
+            'for': '15m',
+            labels: {
+              severity: 'critical',
+            },
+            annotations: {
+              summary: 'resource-state-metrics is experiencing errors in watch operations.',
+              description: 'resource-state-metrics is failing more than 1% of its watch calls to the Kubernetes API. Its stores may no longer be updated, so it may be exposing stale metrics for the resources it watches.',
+            },
+          },
+          {
             alert: 'ResourceStateMetricsDown',
             expr: |||
               absent(up{%(resourceStateMetricsSelector)s} == 1)

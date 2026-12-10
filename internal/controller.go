@@ -71,6 +71,7 @@ type metrics struct {
 	resourcesMonitored       *prometheus.GaugeVec
 	eventsProcessed          *prometheus.CounterVec
 	evaluations              *evaluationCounters
+	listWatch                *listWatchCounters
 	familyCardinality        *prometheus.GaugeVec
 	familyCardinalityLimit   *prometheus.GaugeVec
 	storeCardinality         *prometheus.GaugeVec
@@ -200,6 +201,7 @@ func (c *Controller) Run(ctx context.Context, workers int) error {
 	}, []string{"namespace", "name", "event_type", "status"})
 
 	c.evaluations = newEvaluationCounters(registry, namespace)
+	c.listWatch = newListWatchCounters(registry, namespace)
 
 	c.familyCardinality = promauto.With(registry).NewGaugeVec(prometheus.GaugeOpts{
 		Namespace: namespace,

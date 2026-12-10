@@ -70,12 +70,13 @@ func buildStore(
 	celCostLimit uint64,
 	celTimeout time.Duration,
 	evaluations *evaluationCounters,
+	listWatch *listWatchCounters,
 	namespace, name string,
 	storeCardinalityLimit int64,
 	warningRatio float64,
 ) *StoreType {
 	logger := klog.FromContext(ctx)
-	listerwatcher := buildLW(dynamicClientset, labelSelector, fieldSelector, gvkWithR.GroupVersionResource)
+	listerwatcher := buildLW(dynamicClientset, labelSelector, fieldSelector, gvkWithR.GroupVersionResource, listWatch)
 	// Propagate CEL limits, metrics, and RMM identity to all families before
 	// buildMetricHeaders so that family.createdAt is set when buildHeaders runs.
 	familyCreatedAt := nowTime()
@@ -146,6 +147,7 @@ func buildLW(
 	labelSelector string,
 	fieldSelector string,
 	gvr schema.GroupVersionResource,
+	listWatch *listWatchCounters,
 ) cache.ListerWatcher {
 	lwo := metav1.ListOptions{
 		LabelSelector: labelSelector,
@@ -159,6 +161,8 @@ func buildLW(
 			opts.FieldSelector = lwo.FieldSelector
 
 			o, err := dynamicClientset.Resource(gvr).List(ctx, opts)
+			listWatch.countList(ctx, gvr, err)
+
 			if err != nil {
 				err = fmt.Errorf("error listing %s with options %v: %w", gvr.String(), opts, err)
 			}
@@ -170,6 +174,8 @@ func buildLW(
 			opts.FieldSelector = lwo.FieldSelector
 
 			o, err := dynamicClientset.Resource(gvr).Watch(ctx, opts)
+			listWatch.countWatch(ctx, gvr, err)
+
 			if err != nil {
 				err = fmt.Errorf("error watching %s with options %v: %w", gvr.String(), opts, err)
 			}

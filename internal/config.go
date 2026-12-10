@@ -45,6 +45,7 @@ type configurer struct {
 	celCostLimit               uint64
 	celTimeout                 time.Duration
 	evaluations                *evaluationCounters
+	listWatch                  *listWatchCounters
 	resourceCardinalityDefault int64
 	cardinalityWarningRatio    float64
 	starlarkTimeout            time.Duration
@@ -64,6 +65,7 @@ func newConfigurer(
 	celCostLimit uint64,
 	celTimeout time.Duration,
 	evaluations *evaluationCounters,
+	listWatch *listWatchCounters,
 	resourceCardinalityDefault int64,
 	cardinalityWarningRatio float64,
 	starlarkTimeout time.Duration,
@@ -79,6 +81,7 @@ func newConfigurer(
 		celCostLimit:               celCostLimit,
 		celTimeout:                 celTimeout,
 		evaluations:                evaluations,
+		listWatch:                  listWatch,
 		resourceCardinalityDefault: resourceCardinalityDefault,
 		cardinalityWarningRatio:    cardinalityWarningRatio,
 		starlarkTimeout:            starlarkTimeout,
@@ -240,6 +243,7 @@ func (c *configurer) buildStoreFromConfig(ctx context.Context, store *v1alpha1.S
 		c.celCostLimit,
 		c.celTimeout,
 		c.evaluations,
+		c.listWatch,
 		c.resource.GetNamespace(),
 		c.resource.GetName(),
 		storeCardinalityLimit,
