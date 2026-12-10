@@ -17,19 +17,27 @@ limitations under the License.
 package internal
 
 import (
-	"context"
+	"errors"
 	"fmt"
 	"net/http"
 
-	"k8s.io/client-go/kubernetes"
+	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/klog/v2"
 )
+
+// The probes follow kube-state-metrics in answering locally, except that /livez does not ask the Kubernetes API either:
+//   - /livez (liveness) and /healthz report that the process is up and serving HTTP. The kubelet restarts containers
+//     whose liveness probe fails, and a restart cannot fix an unreachable API server; it only drops the informer
+//     caches, which then have to be listed again from an API server that is just recovering.
+//   - /readyz (readiness) reports that the telemetry registry gathers metrics, as kube-state-metrics does. It does not
+//     depend on the API either: an API outage hits every replica at once, so taking them out of the Service would leave
+//     no endpoint to scrape, not even for the last known state the stores still hold.
 
 // probe defines behaviours for a health-check probe.
 type probe interface {
 	server() string
 	text() string
-	probe(ctx context.Context, logger klog.Logger, client kubernetes.Interface) http.Handler
+	probe(logger klog.Logger) http.Handler
 }
 
 // healthz implements the probe interface.
@@ -53,8 +61,8 @@ func (h healthz) text() string {
 	return h.asString
 }
 
-func (h healthz) probe(ctx context.Context, logger klog.Logger, client kubernetes.Interface) http.Handler {
-	return genericProbe(ctx, h, logger, client)
+func (h healthz) probe(logger klog.Logger) http.Handler {
+	return serving(h, logger)
 }
 
 // livez implements the probe interface.
@@ -79,21 +87,24 @@ func (l livez) text() string {
 	return l.asString
 }
 
-func (l livez) probe(ctx context.Context, logger klog.Logger, client kubernetes.Interface) http.Handler {
-	return genericProbe(ctx, l, logger, client)
+func (l livez) probe(logger klog.Logger) http.Handler {
+	return serving(l, logger)
 }
 
 // readyz implements the probe interface.
 type readyz struct {
 	source   string
 	asString string
+	// gatherer is the telemetry registry, which has to gather at least one metric for the probe to pass.
+	gatherer prometheus.Gatherer
 }
 
 // newReadyz returns a new readyz probe.
-func newReadyz(source string) probe {
+func newReadyz(source string, gatherer prometheus.Gatherer) probe {
 	return readyz{
 		source:   source,
 		asString: "/readyz",
+		gatherer: gatherer,
 	}
 }
 
@@ -105,32 +116,51 @@ func (r readyz) text() string {
 	return r.asString
 }
 
-func (r readyz) probe(ctx context.Context, logger klog.Logger, client kubernetes.Interface) http.Handler {
-	return genericProbe(ctx, r, logger, client)
+// errNoMetrics reports a telemetry registry that gathered nothing.
+var errNoMetrics = errors.New("the telemetry registry gathered no metrics")
+
+func (r readyz) probe(logger klog.Logger) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if err := gathersMetrics(r.gatherer); err != nil {
+			logger.Error(err, "probe failed", "probeType", r.text(), "source", r.server())
+			writeStatus(w, http.StatusServiceUnavailable, logger, r)
+
+			return
+		}
+
+		writeStatus(w, http.StatusOK, logger, r)
+	})
 }
 
-// genericProbe returns an http.Handler that delegates probes to the Kubernetes API.
-func genericProbe(ctx context.Context, p probe, logger klog.Logger, client kubernetes.Interface) http.Handler {
+// gathersMetrics returns an error unless gatherer gathers at least one metric.
+func gathersMetrics(gatherer prometheus.Gatherer) error {
+	families, err := gatherer.Gather()
+	if err != nil {
+		return fmt.Errorf("gathering metrics: %w", err)
+	}
+
+	for _, family := range families {
+		if len(family.GetMetric()) > 0 {
+			return nil
+		}
+	}
+
+	return errNoMetrics
+}
+
+// serving returns a handler that always reports p as passing: answering at all shows the process serves HTTP.
+func serving(p probe, logger klog.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		got := client.CoreV1().RESTClient().Get().AbsPath(p.text()).Do(ctx)
-		if got.Error() != nil {
-			w.WriteHeader(http.StatusServiceUnavailable)
-
-			n, err := w.Write([]byte(http.StatusText(http.StatusServiceUnavailable)))
-			if err != nil {
-				logger.Error(err, fmt.Sprintf("error writing response after %d bytes", n), "probeType", p.text(), "source", p.server())
-			}
-
-			return
-		}
-
-		w.WriteHeader(http.StatusOK)
-
-		n, err := w.Write([]byte(http.StatusText(http.StatusOK)))
-		if err != nil {
-			logger.Error(err, fmt.Sprintf("error writing response after %d bytes", n), "probeType", p.text(), "source", p.server())
-
-			return
-		}
+		writeStatus(w, http.StatusOK, logger, p)
 	})
+}
+
+// writeStatus writes code and its status text, and logs a failed write.
+func writeStatus(w http.ResponseWriter, code int, logger klog.Logger, p probe) {
+	w.WriteHeader(code)
+
+	n, err := w.Write([]byte(http.StatusText(code)))
+	if err != nil {
+		logger.Error(err, fmt.Sprintf("error writing response after %d bytes", n), "probeType", p.text(), "source", p.server())
+	}
 }
