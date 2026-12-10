@@ -18,6 +18,7 @@ package main
 
 import (
 	"flag"
+	"fmt"
 	"log/slog"
 	"os"
 
@@ -45,6 +46,14 @@ func main() {
 	options := options.NewOptions(logger)
 	options.Read()
 
+	v.FillVersion()
+
+	// Print the version and quit, as kube-state-metrics does, whatever other flags are set.
+	if *options.Version {
+		fmt.Println(v.Version())
+		klog.FlushAndExit(klog.ExitFlushTimeout, 0)
+	}
+
 	// Set GOMEMLIMIT based on memory quota.
 	slogger := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
@@ -56,12 +65,6 @@ func main() {
 		logger.Error(err, "Failed to set GOMEMLIMIT, skipping")
 	} else {
 		logger.V(1).Info("GOMEMLIMIT set", "limit", limit)
-	}
-
-	// Quit if only version flag is set.
-	if *options.Version && flag.NFlag() == 1 {
-		logger.V(0).Info("Version", "version", v.Version)
-		os.Exit(0)
 	}
 
 	// Build client-sets.

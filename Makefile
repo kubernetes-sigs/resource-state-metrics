@@ -68,14 +68,21 @@ BRANCH = $(shell git rev-parse --abbrev-ref HEAD)
 BUILD_DATE := $(shell date -u +'%Y-%m-%dT%H:%M:%SZ')
 GIT_COMMIT = $(shell git rev-parse --short HEAD)
 RUNNER = $(shell id -u -n)@$(shell hostname)
-VERSION = $(shell cat VERSION)
+# VERSION is the release version written into the generated manifests. It defaults to the version they already carry,
+# so regenerating them keeps it; a release bumps it with `make generate VERSION=x.y.z`. It is a plain assignment, so a
+# VERSION in the environment is ignored and only the command line overrides it.
+VERSION = $(shell sed -n 's/^ *app\.kubernetes\.io\/version: *//p' jsonnet/manifests/deployment.yaml | head -n 1)
+# GIT_VERSION is the binary's version: the latest v* tag, with the commits since it and a -dirty suffix when the tree
+# has changes, e.g. v0.1.0-3-g1a2b3c4-dirty. Without git or tags it stays empty, and the binary falls back to the
+# version Go stamps into it.
+GIT_VERSION ?= $(shell git describe --tags --match 'v*' --dirty 2>/dev/null)
 GCFLAGS ?=
 LDFLAGS ?= -s -w \
 	-X ${COMMON}/version.Branch=${BRANCH} \
 	-X ${COMMON}/version.BuildDate=${BUILD_DATE} \
 	-X ${COMMON}/version.BuildUser=${RUNNER} \
 	-X ${COMMON}/version.Revision=${GIT_COMMIT} \
-	-X ${COMMON}/version.Version=v${VERSION} \
+	-X ${COMMON}/version.Version=$(GIT_VERSION) \
 	$(if $(CREATED_AT_EPOCH),-X 'github.com/kubernetes-sigs/resource-state-metrics/internal.CreatedAtEpoch=$(CREATED_AT_EPOCH)')
 
 .PHONY: all
@@ -145,6 +152,7 @@ codegen:
 
 .PHONY: jsonnet_manifests
 jsonnet_manifests: manifests
+	@if [ -z "$(VERSION)" ]; then echo "VERSION is empty: no app.kubernetes.io/version in jsonnet/manifests/deployment.yaml. Restore it (git checkout jsonnet/manifests) or pass VERSION=x.y.z." >&2; exit 1; fi
 	@CONTROLLER_GEN_VERSION=$(CONTROLLER_GEN_VERSION) VERSION=$(VERSION) NAMESPACE=$(LOCAL_NAMESPACE) PROJECT_NAME=$(PROJECT_NAME) ./hack/generate-yamls-from-jsonnets.sh
 
 .PHONY: generate
@@ -226,8 +234,7 @@ test_unit:
 	@$(GO) test -v -race $(shell go list ./... | \
 		grep -v "/generated" | \
 		grep -v "/signals" | \
-		grep -v "/tests" | \
-		grep -v "/version")
+		grep -v "/tests")
 
 .PHONY: test_e2e
 test_e2e:

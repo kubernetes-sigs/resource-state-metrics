@@ -18,6 +18,7 @@ limitations under the License.
 package version
 
 import (
+	"runtime/debug"
 	"strings"
 
 	"github.com/prometheus/common/version"
@@ -50,4 +51,37 @@ func (n name) ToSnakeCase() string {
 // Version returns the version metadata of the binary.
 func Version() string {
 	return version.Print(ControllerName.String())
+}
+
+// Revision returns the VCS revision the binary was built from, or "" if it is unknown.
+func Revision() string {
+	return knownRevision(version.GetRevision())
+}
+
+// knownRevision returns revision, or "" for the "unknown" that prometheus/common reports when it has none.
+func knownRevision(revision string) string {
+	if revision == "unknown" {
+		return ""
+	}
+
+	return revision
+}
+
+// FillVersion sets the version if the build did not; call it at startup, before anything reads the version. make
+// sets it through -ldflags; any other build (go build, go install) still has the module version that Go stamps into
+// the binary from its VCS tag or from go install's @version.
+func FillVersion() {
+	if version.Version == "" {
+		info, _ := debug.ReadBuildInfo() // nil when there is none
+		version.Version = versionFromBuildInfo(info)
+	}
+}
+
+// versionFromBuildInfo returns the main module's version from the build info, or "" if it has none.
+func versionFromBuildInfo(info *debug.BuildInfo) string {
+	if info == nil || info.Main.Version == "(devel)" {
+		return ""
+	}
+
+	return info.Main.Version
 }
