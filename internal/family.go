@@ -258,6 +258,14 @@ func (f *FamilyType) buildMetricStringFromStarlark(unstr *unstructured.Unstructu
 
 	for _, genFamily := range families {
 		for _, sample := range genFamily.Samples {
+			// Check the value before writing anything, so a rejected sample (e.g. a negative counter value) leaves no
+			// partial line in the family's output. Nothing after this check can fail.
+			if err := validateValue(sample.Value, f.kind()); err != nil {
+				logger.V(1).Error(err, "error writing Starlark-generated metric")
+
+				continue
+			}
+
 			familyRawBuilder.WriteString(kubeCustomResourcePrefix + f.Name)
 
 			// Build label string

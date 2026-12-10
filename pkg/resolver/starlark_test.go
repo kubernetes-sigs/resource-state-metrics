@@ -1257,3 +1257,78 @@ func TestNewStarlarkResolver_NonPositiveLimitsUseDefaults(t *testing.T) {
 		t.Errorf("maxSteps = %d, want the default %d", sr.maxSteps, StarlarkDefaultMaxSteps)
 	}
 }
+
+func TestStarlarkResolver_IntLabels(t *testing.T) {
+	t.Parallel()
+
+	script := `
+families = [
+    family(name="test_metric", help="Test metric", kind="gauge", samples=[
+        metric(labels={"small": -42, "big": 2 * 9223372036854775807}, value=1.0),
+    ])
+]
+`
+
+	families, err := NewStarlarkResolver(klog.NewKlogr(), script, 5*time.Second, 100000).Resolve(map[string]interface{}{})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	labels := families[0].Samples[0].Labels
+	if got, want := labels["small"], "-42"; got != want {
+		t.Errorf(`label "small" = %q, want %q`, got, want)
+	}
+
+	if got, want := labels["big"], "18446744073709551614"; got != want {
+		t.Errorf(`label "big" = %q, want %q`, got, want)
+	}
+}
+
+// TestStarlarkResolver_IntLabelTooLarge checks that an integer label beyond maxIntLabelBits is rejected rather than
+// written out: converting one of millions of digits would take seconds after the script's timeout stopped applying.
+func TestStarlarkResolver_IntLabelTooLarge(t *testing.T) {
+	t.Parallel()
+
+	// Starlark caps shift counts at 511, so the integers are built by doubling and squaring.
+	for name, test := range map[string]struct {
+		value   string
+		wantErr bool
+	}{
+		"at the limit":    {value: "doubled(1023)", wantErr: false}, // 2**1023 has 1024 bits.
+		"above the limit": {value: "doubled(1024)", wantErr: true},
+		"far above":       {value: "squared(20)", wantErr: true}, // 2**(2**20), about 315,000 digits.
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			script := `
+def doubled(times):
+    n = 1
+    for _ in range(times):
+        n = n * 2
+    return n
+
+def squared(times):
+    n = 2
+    for _ in range(times):
+        n = n * n
+    return n
+
+families = [
+    family(name="test_metric", help="Test metric", kind="gauge", samples=[
+        metric(labels={"n": ` + test.value + `}, value=1.0),
+    ])
+]
+`
+
+			_, err := NewStarlarkResolver(klog.NewKlogr(), script, 5*time.Second, 100000).Resolve(map[string]interface{}{})
+			if gotErr := err != nil; gotErr != test.wantErr {
+				t.Errorf("Resolve() error = %v, want error: %t", err, test.wantErr)
+			}
+
+			if err != nil && !strings.Contains(err.Error(), "-bit limit") {
+				t.Errorf("Resolve() error = %v, want the integer label limit", err)
+			}
+		})
+	}
+}

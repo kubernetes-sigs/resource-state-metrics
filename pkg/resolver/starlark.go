@@ -366,6 +366,9 @@ func extractSample(val starlark.Value) (ResolvedSample, error) {
 	}, nil
 }
 
+// maxIntLabelBits bounds the size of an integer label value, about 300 decimal digits.
+const maxIntLabelBits = 1024
+
 // extractLabels extracts a map[string]string from a Starlark dict.
 func extractLabels(val starlark.Value) (map[string]string, error) {
 	dict, ok := val.(*starlark.Dict)
@@ -386,8 +389,14 @@ func extractLabels(val starlark.Value) (map[string]string, error) {
 		case starlark.String:
 			labels[string(key)] = string(v)
 		case starlark.Int:
-			i, _ := v.Int64()
-			labels[string(key)] = strconv.FormatInt(i, 10)
+			// Int64 would turn values outside int64 into 0, so larger ones are written in full, up to a bound: a script
+			// can build an integer of millions of digits in a few steps, and writing it out runs after the script's
+			// timeout has stopped applying.
+			if bits := v.BigInt().BitLen(); bits > maxIntLabelBits {
+				return nil, fmt.Errorf("label %q: integer of %d bits exceeds the %d-bit limit", string(key), bits, maxIntLabelBits)
+			}
+
+			labels[string(key)] = v.String()
 		case starlark.Float:
 			labels[string(key)] = strconv.FormatFloat(float64(v), 'g', -1, 64)
 		case starlark.Bool:
