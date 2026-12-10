@@ -17,6 +17,7 @@ limitations under the License.
 package internal
 
 import (
+	"sync"
 	"sync/atomic"
 
 	"github.com/kubernetes-sigs/resource-state-metrics/pkg/apis/resourcestatemetrics/v1alpha1"
@@ -47,6 +48,33 @@ type evaluationCounters struct {
 	failures    *prometheus.CounterVec
 	// TODO: remove cel_evaluations_total in the next release, the two counters above replace it.
 	cel *prometheus.CounterVec
+	// gate, if set, stops the counting once its monitor is deleted or replaced under its name (see gated).
+	gate *evaluationGate
+}
+
+// evaluationGate stops a monitor's evaluations from being counted once the monitor is deleted or replaced under its
+// name. Its builds' reflectors can still be evaluating objects after their series are forgotten, and counting those
+// evaluations would bring the series back, or add the old monitor's counts to a monitor recreated under the name.
+type evaluationGate struct {
+	mu     sync.RWMutex
+	closed bool
+}
+
+// close stops the counting. Once it returns, no evaluation is being counted through the gate, nor will be.
+func (g *evaluationGate) close() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	g.closed = true
+}
+
+// gated returns counters that share c's series but count nothing once gate is closed.
+func (c *evaluationCounters) gated(gate *evaluationGate) *evaluationCounters {
+	if c == nil {
+		return nil
+	}
+
+	return &evaluationCounters{evaluations: c.evaluations, failures: c.failures, cel: c.cel, gate: gate}
 }
 
 // evaluationCache holds a family's counter children for the common case, an evaluation that does not fail, so the
@@ -84,6 +112,15 @@ func newEvaluationCounters(registerer prometheus.Registerer, namespace string) *
 func (c *evaluationCounters) inc(cache *evaluationCache, namespace, name, family string, kind v1alpha1.ResolverType, found bool, reason string) {
 	if c == nil {
 		return
+	}
+
+	if c.gate != nil {
+		c.gate.mu.RLock()
+		defer c.gate.mu.RUnlock()
+
+		if c.gate.closed {
+			return
+		}
 	}
 
 	slot := cache.evaluationsSlot(kind)
@@ -160,13 +197,4 @@ func (c *evaluationCounters) forget(namespace, name string) {
 	c.evaluations.DeletePartialMatch(monitor)
 	c.failures.DeletePartialMatch(monitor)
 	c.cel.DeletePartialMatch(monitor)
-}
-
-// celCounter returns the deprecated CEL counter for the CEL resolver's old Resolve, or nil.
-func (c *evaluationCounters) celCounter() *prometheus.CounterVec {
-	if c == nil {
-		return nil
-	}
-
-	return c.cel
 }

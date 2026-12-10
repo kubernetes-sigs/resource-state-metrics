@@ -41,7 +41,9 @@ import (
 	"golang.org/x/time/rate"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/util/wait"
 	"k8s.io/client-go/discovery"
@@ -65,6 +67,14 @@ const (
 // schemeOnce ensures scheme registration happens only once (thread-safe for parallel tests).
 var schemeOnce sync.Once
 
+// workItem is a single workqueue entry. uid is set only for a delete: the monitor is gone from the cache by then,
+// and its stores are keyed by UID.
+type workItem struct {
+	key   string
+	event string
+	uid   types.UID
+}
+
 // NOTE: When adding new metrics, consider revisiting the alerting mixins.
 type metrics struct {
 	requestDurationVec       *prometheus.HistogramVec
@@ -86,14 +96,27 @@ type metrics struct {
 
 // Controller is the controller implementation for managed resources.
 type Controller struct {
-	kubeclientset            kubernetes.Interface
-	rsmClientset             clientset.Interface
-	dynamicClientset         dynamic.Interface
-	resourceDiscovery        ResourceDiscovery
-	rsmInformerFactory       informers.SharedInformerFactory
-	workqueue                workqueue.TypedRateLimitingInterface[[2]string]
-	recorder                 record.EventRecorder
-	stores                   sync.Map
+	kubeclientset      kubernetes.Interface
+	rsmClientset       clientset.Interface
+	dynamicClientset   dynamic.Interface
+	resourceDiscovery  ResourceDiscovery
+	rsmInformerFactory informers.SharedInformerFactory
+	workqueue          workqueue.TypedRateLimitingInterface[workItem]
+	recorder           record.EventRecorder
+	stores             sync.Map
+	// seriesOwners maps namespace/name to the UID that owns the series labelled with them, which a monitor recreated
+	// under the name shares with the deleted one. installed holds each UID's installed build. Both are guarded by
+	// seriesOwnersMu, which a check and the write it allows hold together.
+	seriesOwnersMu sync.Mutex
+	seriesOwners   map[string]types.UID
+	installed      map[types.UID]*installedMonitor
+	// evaluationGates holds, for each monitor that owns its series, the gate its builds count evaluations through.
+	evaluationGates map[types.UID]*evaluationGate
+	// cardinalityPasses tracks the cardinality goroutines builds start, so tests can wait for them.
+	cardinalityPasses sync.WaitGroup
+	// cardinalityPollInterval and cardinalityPollTimeout pace a pass's wait for its stores to sync.
+	cardinalityPollInterval  time.Duration
+	cardinalityPollTimeout   time.Duration
 	options                  *options.Options
 	globalCardinalityManager *GlobalCardinalityManager
 
@@ -130,19 +153,24 @@ func NewController(
 	recorder := eventBroadcaster.NewRecorder(scheme.Scheme, corev1.EventSource{Component: version.ControllerName.String()})
 
 	ratelimiter := workqueue.NewTypedMaxOfRateLimiter(
-		workqueue.NewTypedItemExponentialFailureRateLimiter[[2]string](rateLimiterBaseDelay, rateLimiterMaxDelay),
-		&workqueue.TypedBucketRateLimiter[[2]string]{Limiter: rate.NewLimiter(rate.Limit(rateLimiterQPS), rateLimiterBurst)},
+		workqueue.NewTypedItemExponentialFailureRateLimiter[workItem](rateLimiterBaseDelay, rateLimiterMaxDelay),
+		&workqueue.TypedBucketRateLimiter[workItem]{Limiter: rate.NewLimiter(rate.Limit(rateLimiterQPS), rateLimiterBurst)},
 	)
 
 	controller := &Controller{
-		kubeclientset:      kubeClientset,
-		rsmClientset:       rsmClientset,
-		dynamicClientset:   dynamicClientset,
-		resourceDiscovery:  NewResourceDiscovery(discoveryClient, logger),
-		rsmInformerFactory: informers.NewSharedInformerFactory(rsmClientset, 0),
-		workqueue:          workqueue.NewTypedRateLimitingQueue[[2]string](ratelimiter),
-		recorder:           recorder,
-		options:            options,
+		kubeclientset:           kubeClientset,
+		rsmClientset:            rsmClientset,
+		dynamicClientset:        dynamicClientset,
+		resourceDiscovery:       NewResourceDiscovery(discoveryClient, logger),
+		rsmInformerFactory:      informers.NewSharedInformerFactory(rsmClientset, 0),
+		workqueue:               workqueue.NewTypedRateLimitingQueue[workItem](ratelimiter),
+		recorder:                recorder,
+		options:                 options,
+		seriesOwners:            map[string]types.UID{},
+		installed:               map[types.UID]*installedMonitor{},
+		evaluationGates:         map[types.UID]*evaluationGate{},
+		cardinalityPollInterval: defaultCardinalityPollInterval,
+		cardinalityPollTimeout:  defaultCardinalityPollTimeout,
 		globalCardinalityManager: NewGlobalCardinalityManager(
 			*options.GlobalCardinalityLimit,
 			*options.ResourceCardinalityDefault,
@@ -196,7 +224,7 @@ func (c *Controller) Run(ctx context.Context, workers int) error {
 	c.eventsProcessed = promauto.With(registry).NewCounterVec(prometheus.CounterOpts{
 		Namespace: namespace,
 		Name:      "events_processed_total",
-		Help:      "Total number of events processed by type and status.",
+		Help:      "Total number of events processed by type and status: success, failed, or skipped for a monitor replaced under the same name or a build superseded by a newer spec.",
 	}, []string{"namespace", "name", "event_type", "status"})
 
 	c.evaluations = newEvaluationCounters(registry, namespace)
@@ -339,6 +367,15 @@ func (c *Controller) updateHandler(logger klog.Logger) func(interface{}, interfa
 			return
 		}
 
+		// A relist after a watch gap reports a monitor deleted and recreated under the same name as an update. Queue the
+		// delete and the add it stands for, so the old UID's stores go and the new monitor is built whatever its spec.
+		if oldResource.GetUID() != newResource.GetUID() {
+			c.enqueue(oldI, deleteEvent)
+			c.enqueue(newI, addEvent)
+
+			return
+		}
+
 		if oldResource.ResourceVersion == newResource.ResourceVersion || reflect.DeepEqual(oldResource.Spec, newResource.Spec) {
 			logger.V(10).Info("Skipping event", "[-old +new]", cmp.Diff(oldResource, newResource))
 
@@ -351,41 +388,56 @@ func (c *Controller) updateHandler(logger klog.Logger) func(interface{}, interfa
 }
 
 func (c *Controller) enqueue(obj interface{}, event eventType) {
-	key, err := cache.MetaNamespaceKeyFunc(obj)
+	if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+		obj = tombstone.Obj
+	}
+
+	object, err := meta.Accessor(obj)
+	if err != nil {
+		utilruntime.HandleError(fmt.Errorf("error decoding object: %w", err))
+
+		return
+	}
+
+	key, err := cache.MetaNamespaceKeyFunc(object)
 	if err != nil {
 		utilruntime.HandleError(err)
 
 		return
 	}
 
-	c.workqueue.Add([2]string{key, event.String()})
+	// Only a delete carries the UID. An add or update looks the monitor up when it runs, so leaving the UID out keeps
+	// one queued item per key and event, however many UIDs the name had.
+	item := workItem{key: key, event: event.String()}
+	if event == deleteEvent {
+		item.uid = object.GetUID()
+	}
+
+	c.workqueue.Add(item)
 }
 
 func (c *Controller) processNextWorkItem(ctx context.Context) bool {
 	logger := klog.FromContext(ctx)
 
-	objectWithEvent, shutdown := c.workqueue.Get()
+	item, shutdown := c.workqueue.Get()
 	if shutdown {
 		return false
 	}
 
-	err := func(objectWithEvent [2]string) error {
-		defer c.workqueue.Done(objectWithEvent)
+	err := func(item workItem) error {
+		defer c.workqueue.Done(item)
 
-		key := objectWithEvent[0]
-		event := objectWithEvent[1]
+		if err := c.syncHandler(ctx, item.key, item.event, item.uid); err != nil {
+			c.workqueue.AddRateLimited(item)
 
-		if err := c.syncHandler(ctx, key, event); err != nil {
-			c.workqueue.AddRateLimited(objectWithEvent)
-
-			return fmt.Errorf("error syncing '%s': %s, requeuing", key, err.Error())
+			return fmt.Errorf("error syncing '%s': %s, requeuing", item.key, err.Error())
 		}
 
-		c.workqueue.Forget(objectWithEvent)
-		logger.V(4).Info("Synced", "key", key)
+		c.workqueue.Forget(item)
+		logger.V(4).Info("Synced", "key", item.key)
 
 		return nil
-	}(objectWithEvent)
+	}(item)
 	if err != nil {
 		logger.Error(err, "error processing item")
 
@@ -395,7 +447,7 @@ func (c *Controller) processNextWorkItem(ctx context.Context) bool {
 	return true
 }
 
-func (c *Controller) syncHandler(ctx context.Context, key string, event string) error {
+func (c *Controller) syncHandler(ctx context.Context, key string, event string, uid types.UID) error {
 	logger := klog.FromContext(ctx)
 	logger.V(4).Info("Syncing", "key", key, "event", event)
 
@@ -406,14 +458,24 @@ func (c *Controller) syncHandler(ctx context.Context, key string, event string) 
 		return nil
 	}
 
-	resource, err := c.rsmInformerFactory.ResourceStateMetrics().V1alpha1().ResourceMetricsMonitors().Lister().ResourceMetricsMonitors(namespace).Get(name)
+	// A delete uses the work item's UID: a lookup by name would find a monitor recreated under the same name since,
+	// and tear that one down instead.
+	if event == deleteEvent.String() {
+		c.handleDelete(namespace, name, uid)
+
+		return nil
+	}
+
+	resource, err := c.monitorLister().ResourceMetricsMonitors(namespace).Get(name)
 	if err != nil && !errors.IsNotFound(err) {
 		return fmt.Errorf("error getting ResourceMetricsMonitor %q: %w", klog.KRef(namespace, name), err)
 	}
 
 	if errors.IsNotFound(err) {
-		resource = &v1alpha1.ResourceMetricsMonitor{}
-		resource.SetName(name)
+		// An add or update for a monitor that is already gone: its delete event tears it down.
+		logger.V(4).Info("Skipping event for a deleted ResourceMetricsMonitor", "key", key, "event", event)
+
+		return nil
 	}
 
 	return c.handleObject(ctx, resource, event)
@@ -453,7 +515,7 @@ func (c *Controller) handleObject(ctx context.Context, objectI interface{}, even
 
 	switch o := object.(type) {
 	case *v1alpha1.ResourceMetricsMonitor:
-		return c.handleEvent(ctx, &c.stores, event, o)
+		return c.handleEvent(ctx, event, o)
 	default:
 		logger.Error(stderrors.New("unknown object type"), "cannot handle object")
 
