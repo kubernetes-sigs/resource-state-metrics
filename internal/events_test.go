@@ -1025,7 +1025,15 @@ func TestClaimSeries_recreatedMonitorDropsTheOldBuild(t *testing.T) {
 
 	watches.waitFor(t, 1, 1, "after the old monitor's add")
 
-	serve(controller, rmm(newUID, "f"))
+	monitors := controller.rsmClientset.ResourceStateMetricsV1alpha1().ResourceMetricsMonitors("ns")
+	if err := monitors.Delete(ctx, "rmm", metav1.DeleteOptions{}); err != nil {
+		t.Fatalf("deleting old monitor: %v", err)
+	}
+
+	if _, err := monitors.Create(ctx, rmm(newUID, "f"), metav1.CreateOptions{}); err != nil {
+		t.Fatalf("creating new monitor: %v", err)
+	}
+
 	cacheMonitor(t, controller, rmm(newUID, "f"))
 
 	if err := controller.processAddOrUpdate(ctx, rmm(newUID, "f"), emitted); err != nil {
