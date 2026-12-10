@@ -37,7 +37,7 @@ func TestMainServer_RequestDurationPerHandler(t *testing.T) {
 		Help: "Test histogram for main server request durations.",
 	}, []string{"handler", "method", "code"})
 
-	srv := newMainServer("127.0.0.1:0", "", &sync.Map{}, duration).build(
+	srv := newMainServer("127.0.0.1:0", testTimeouts, "", &sync.Map{}, duration).build(
 		context.Background(),
 		fake.NewSimpleClientset(),
 		prometheus.NewRegistry(),

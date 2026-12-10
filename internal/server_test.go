@@ -21,26 +21,33 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/client-go/kubernetes/fake"
 )
 
-func TestMainServer_ExternalEndpoint(t *testing.T) {
-	t.Parallel()
+// testTimeouts are the timeouts of servers built in tests, each different so a mix-up shows.
+var testTimeouts = serverTimeouts{read: time.Minute, write: 2 * time.Minute, idle: 3 * time.Minute}
 
+// newTestMainServer builds a main server over stores, with a fake API client and its own registry.
+func newTestMainServer(stores *sync.Map) *http.Server {
 	duration := prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name: "test_http_request_duration_seconds",
 		Help: "Test histogram for main server request durations.",
 	}, []string{"handler", "method", "code"})
 
-	var stores sync.Map
-
-	srv := newMainServer("127.0.0.1:0", "", &stores, duration).build(
+	return newMainServer("127.0.0.1:0", testTimeouts, "", stores, duration).build(
 		context.Background(),
 		fake.NewSimpleClientset(),
 		prometheus.NewRegistry(),
 	)
+}
+
+func TestMainServer_ExternalEndpoint(t *testing.T) {
+	t.Parallel()
+
+	srv := newTestMainServer(&sync.Map{})
 	if srv == nil {
 		t.Fatal("mainServer.build returned nil")
 	}
