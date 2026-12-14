@@ -35,7 +35,7 @@ func TestMainServer_ExternalEndpoint(t *testing.T) {
 
 	var stores sync.Map
 
-	srv := buildMainServer(&stores, fake.NewSimpleClientset())
+	srv := buildMainServer(t, &stores, fake.NewSimpleClientset())
 
 	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/external", nil)
 	// Prefer Prometheus text so an empty collector registry yields an empty
@@ -75,7 +75,7 @@ func TestMainServer_MetricsEndpoint(t *testing.T) {
 
 	stores.Store("bars", []*StoreType{store})
 
-	srv := buildMainServer(&stores, fake.NewSimpleClientset())
+	srv := buildMainServer(t, &stores, fake.NewSimpleClientset())
 
 	tests := []struct {
 		name         string
@@ -160,7 +160,7 @@ func TestMainServer_MetricsEndpointSkipsBadStore(t *testing.T) {
 		stores.Store("bars", []*StoreType{store})
 		stores.Store("bad", "not-a-store")
 
-		srv := buildMainServer(&stores, fake.NewSimpleClientset())
+		srv := buildMainServer(t, &stores, fake.NewSimpleClientset())
 
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/metrics", nil)
 		req.Header.Set("Accept", "text/plain")
@@ -181,26 +181,49 @@ func TestMainServer_MetricsEndpointSkipsBadStore(t *testing.T) {
 func TestMainServer_ProbeEndpoints(t *testing.T) {
 	t.Parallel()
 
-	client := newProbeClient(t, map[string]int{
-		"/healthz": http.StatusOK,
-		"/livez":   http.StatusInternalServerError,
-	})
-
-	var stores sync.Map
-
-	srv := buildMainServer(&stores, client)
-
 	tests := []struct {
+		name       string
 		path       string
+		apiStatus  int
 		wantStatus int
 	}{
-		{path: "/healthz", wantStatus: http.StatusOK},
-		{path: "/livez", wantStatus: http.StatusServiceUnavailable},
+		{
+			name:       "healthz healthy api returns 200",
+			path:       "/healthz",
+			apiStatus:  http.StatusOK,
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "healthz unhealthy api returns 503",
+			path:       "/healthz",
+			apiStatus:  http.StatusInternalServerError,
+			wantStatus: http.StatusServiceUnavailable,
+		},
+		{
+			name:       "livez healthy api returns 200",
+			path:       "/livez",
+			apiStatus:  http.StatusOK,
+			wantStatus: http.StatusOK,
+		},
+		{
+			name:       "livez unhealthy api returns 503",
+			path:       "/livez",
+			apiStatus:  http.StatusInternalServerError,
+			wantStatus: http.StatusServiceUnavailable,
+		},
 	}
 
 	for _, testCase := range tests {
-		t.Run(testCase.path, func(t *testing.T) {
+		t.Run(testCase.name, func(t *testing.T) {
 			t.Parallel()
+
+			// Answer only this path so a mux mix-up that hits the other probe
+			// gets a 404 from the stub and fails the healthy cases.
+			client := newProbeClient(t, map[string]int{testCase.path: testCase.apiStatus})
+
+			var stores sync.Map
+
+			srv := buildMainServer(t, &stores, client)
 
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, testCase.path, nil)
 			rec := httptest.NewRecorder()
@@ -263,17 +286,24 @@ func TestSelfServer_ReadyzEndpoint(t *testing.T) {
 	}
 }
 
-func buildMainServer(stores *sync.Map, client kubernetes.Interface) *http.Server {
+func buildMainServer(t *testing.T, stores *sync.Map, client kubernetes.Interface) *http.Server {
+	t.Helper()
+
 	duration := prometheus.NewHistogramVec(prometheus.HistogramOpts{
 		Name: "test_http_request_duration_seconds",
 		Help: "Test histogram for main server request durations.",
 	}, []string{"handler", "method", "code"})
 
-	return newMainServer("127.0.0.1:0", "", stores, duration).build(
+	srv := newMainServer("127.0.0.1:0", "", stores, duration).build(
 		context.Background(),
 		client,
 		prometheus.NewRegistry(),
 	)
+	if srv == nil {
+		t.Fatal("mainServer.build returned nil")
+	}
+
+	return srv
 }
 
 // newProbeClient returns a client whose API server answers each probe path with the given status.
