@@ -14,7 +14,7 @@ require (
 	github.com/prometheus/client_model v0.6.3
 	github.com/prometheus/common v0.74.0
 	go.starlark.net v0.0.0-20260210143700-b62fd896b91b
-	golang.org/x/text v0.44.0
+	golang.org/x/text v0.45.0
 	golang.org/x/time v0.16.0
 	k8s.io/api v0.37.3
 	k8s.io/apiextensions-apiserver v0.37.3
