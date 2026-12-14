@@ -26,6 +26,11 @@ updates:
       k8s:
         patterns:
           - "k8s.io/*"
+        exclude-patterns:
+          - "k8s.io/kube-state-metrics/*"
+      kube-state-metrics:
+        patterns:
+          - "k8s.io/kube-state-metrics/*"
       k8s-sigs:
         patterns:
           - "sigs.k8s.io/*"
