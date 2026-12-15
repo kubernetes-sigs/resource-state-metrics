@@ -58,11 +58,14 @@ func (c *Controller) handleEvent(ctx context.Context, event string, object metav
 	logger := klog.FromContext(ctx)
 	status := "success"
 
-	switch err := c.runEvent(ctx, event, object); {
+	err := c.runEvent(ctx, event, object)
+	switch {
 	case skipped(err):
 		status = "skipped"
 
 		logger.V(2).Info("Skipping event", "resource", klog.KObj(object), "event", event, "reason", err)
+
+		err = nil
 	case err != nil:
 		status = "failed"
 
@@ -71,7 +74,7 @@ func (c *Controller) handleEvent(ctx context.Context, event string, object metav
 
 	c.eventsProcessed.WithLabelValues(object.GetNamespace(), object.GetName(), event, status).Inc()
 
-	return nil
+	return err
 }
 
 // runEvent prepares the monitor, processes the event and marks the monitor processed, and returns the first error.
