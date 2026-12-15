@@ -127,9 +127,10 @@ func (ue *unstructuredExpression) Eval(ctx context.Context, obj map[string]any) 
 }
 
 // Resolve resolves the given query against the given unstructured object.
-// Resolve is kept for the Resolver interface until the wrapper moves to Compile and Eval.
 // NOTE: Resolutions resulting in composite values for label keys and values are not supported, owing to upstream
 // limitations: https://github.com/kubernetes/apimachinery/blob/v0.31.0/pkg/apis/meta/v1/unstructured/helpers_test.go#L121.
+//
+// Deprecated: Use Compile and Expression.Eval. It is kept for one release and then removed.
 func (ur *UnstructuredResolver) Resolve(query string, unstructuredObjectMap map[string]interface{}) map[string]string {
 	logger := ur.logger.WithValues("query", query)
 

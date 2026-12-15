@@ -81,7 +81,8 @@ func NewStarlarkResolver(logger klog.Logger, script string, timeout time.Duratio
 }
 
 // Resolve executes the Starlark script with the given object and returns resolved families.
-// Resolve is kept for the old callers until the wrapper moves to Compile and Eval.
+//
+// Deprecated: Use Compile and Script.Eval. It is kept for one release and then removed.
 func (sr *StarlarkResolver) Resolve(obj map[string]interface{}) ([]ResolvedFamily, error) {
 	script, err := sr.compile(sr.script)
 	if err != nil {
