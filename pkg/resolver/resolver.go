@@ -19,6 +19,8 @@ package resolver
 import "context"
 
 // Resolver defines behaviors for resolving a given expression.
+//
+// Deprecated: Use ExpressionResolver. It is kept for one release and then removed.
 type Resolver interface {
 
 	// Resolve resolves the given expression.
