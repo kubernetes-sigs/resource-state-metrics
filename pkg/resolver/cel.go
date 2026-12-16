@@ -102,6 +102,8 @@ func (ce costEstimator) CallCost(function string, _ string, _ []ref.Val, _ ref.V
 }
 
 // Resolve resolves the given query against the given unstructured object.
+//
+// Deprecated: Use Compile and Expression.Eval. It is kept for one release and then removed.
 func (cr *CELResolver) Resolve(query string, unstructuredObjectMap map[string]interface{}) map[string]string {
 	logger := cr.logger.WithValues("query", query)
 
