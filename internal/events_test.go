@@ -843,12 +843,108 @@ func TestHandleEvent_unknownEventCountedOnce(t *testing.T) {
 	monitor := rmm(uuid.NewUUID())
 	controller := newBuildingController(t, monitor)
 
-	if err := controller.handleEvent(t.Context(), "bogusEvent", monitor); err != nil {
-		t.Fatalf("handleEvent: %v", err)
+	if err := controller.handleEvent(t.Context(), "bogusEvent", monitor); err == nil {
+		t.Fatal("handleEvent of an unknown event returned nil, want its error")
 	}
 
 	if got := testutil.ToFloat64(controller.eventsProcessed.WithLabelValues("ns", "rmm", "bogusEvent", "failed")); got != 1 {
 		t.Errorf("events_processed_total{status=\"failed\"} = %v, want 1", got)
+	}
+}
+
+// newRetryQueue gives the controller a workqueue that requeues a failed item at once, still counting its retries.
+func newRetryQueue(t *testing.T, controller *Controller) {
+	t.Helper()
+
+	controller.workqueue = workqueue.NewTypedRateLimitingQueue[workItem](workqueue.NewTypedItemExponentialFailureRateLimiter[workItem](0, 0))
+	t.Cleanup(controller.workqueue.ShutDown)
+}
+
+// A failed event is retried, so a conflict on the monitor's first metadata update still builds its stores.
+func TestProcessNextWorkItem_retriesAFailedEvent(t *testing.T) {
+	t.Parallel()
+
+	monitor := rmm(uuid.NewUUID(), "f")
+	controller := newBuildingController(t, monitor)
+	newRetryQueue(t, controller)
+
+	ctx, _ := startProcessing(t, controller)
+	conflicts := 1
+
+	serve(controller, monitor).PrependReactor("update", "resourcemetricsmonitors", func(action clienttesting.Action) (bool, kruntime.Object, error) {
+		if action.GetSubresource() != "" || conflicts == 0 {
+			return false, nil, nil
+		}
+
+		conflicts--
+
+		return true, nil, apierrors.NewConflict(v1alpha1.Resource("resourcemetricsmonitors"), "rmm", errors.New("written meanwhile"))
+	})
+
+	controller.enqueue(monitor, addEvent)
+	controller.processNextWorkItem(ctx)
+
+	if controller.workqueue.Len() == 0 {
+		t.Fatal("the failed add was not requeued")
+	}
+
+	controller.processNextWorkItem(ctx)
+
+	if _, ok := controller.stores.Load(monitor.GetUID()); !ok {
+		t.Error("the retried add built no stores")
+	}
+
+	for status, want := range map[string]float64{"failed": 1, "success": 1} {
+		if got := testutil.ToFloat64(controller.eventsProcessed.WithLabelValues("ns", "rmm", addEvent.String(), status)); got != want {
+			t.Errorf("events_processed_total{status=%q} = %v, want %v", status, got, want)
+		}
+	}
+
+	if got := controller.workqueue.NumRequeues(workItem{key: "ns/rmm", event: addEvent.String()}); got != 0 {
+		t.Errorf("retries after the add succeeded = %d, want 0", got)
+	}
+}
+
+// An event that keeps failing is dropped after maxEventRetries retries instead of being requeued forever.
+func TestProcessNextWorkItem_dropsAnEventAfterMaxRetries(t *testing.T) {
+	t.Parallel()
+
+	monitor := rmm(uuid.NewUUID())
+	controller := newBuildingController(t, monitor)
+	newRetryQueue(t, controller)
+
+	tries := 0
+
+	serve(controller, monitor).PrependReactor("update", "resourcemetricsmonitors", func(action clienttesting.Action) (bool, kruntime.Object, error) {
+		if action.GetSubresource() != "" {
+			return false, nil, nil
+		}
+
+		tries++
+
+		return true, nil, apierrors.NewServiceUnavailable("unavailable")
+	})
+
+	controller.enqueue(monitor, addEvent)
+
+	for range maxEventRetries + 1 {
+		if controller.workqueue.Len() == 0 {
+			t.Fatalf("the event was dropped after %d tries, want %d", tries, maxEventRetries+1)
+		}
+
+		controller.processNextWorkItem(t.Context())
+	}
+
+	if tries != maxEventRetries+1 {
+		t.Errorf("tries = %d, want %d", tries, maxEventRetries+1)
+	}
+
+	if got := controller.workqueue.Len(); got != 0 {
+		t.Errorf("queue length after the last retry = %d, want 0", got)
+	}
+
+	if got := controller.workqueue.NumRequeues(workItem{key: "ns/rmm", event: addEvent.String()}); got != 0 {
+		t.Errorf("retries after the event was dropped = %d, want 0", got)
 	}
 }
 
