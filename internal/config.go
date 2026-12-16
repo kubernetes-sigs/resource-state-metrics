@@ -28,10 +28,31 @@ import (
 	"k8s.io/klog/v2"
 )
 
-// configure defines behaviours for working with configuration(s).
-type configure interface {
-	// build builds the given configuration.
-	build(ctx context.Context) *builtMonitor
+// monitorBuilder constructs a monitor's stores using the lifetime supplied by the controller.
+// The controller decides whether to install the build and when to cancel that lifetime.
+type monitorBuilder interface {
+	build(ctx context.Context, monitor *v1alpha1.ResourceMetricsMonitor, evaluations *evaluationCounters) *builtMonitor
+}
+
+type monitorBuilderFunc func(context.Context, *v1alpha1.ResourceMetricsMonitor, *evaluationCounters) *builtMonitor
+
+func (build monitorBuilderFunc) build(ctx context.Context, monitor *v1alpha1.ResourceMetricsMonitor, evaluations *evaluationCounters) *builtMonitor {
+	return build(ctx, monitor, evaluations)
+}
+
+func (c *Controller) buildMonitorFromConfig(ctx context.Context, resource *v1alpha1.ResourceMetricsMonitor, evaluations *evaluationCounters) *builtMonitor {
+	return newConfigurer(
+		c.dynamicClientset,
+		c.resourceDiscovery,
+		resource,
+		*c.options.CELCostLimit,
+		time.Duration(*c.options.CELTimeout)*time.Second,
+		evaluations,
+		*c.options.ResourceCardinalityDefault,
+		*c.options.CardinalityWarningRatio,
+		time.Duration(*c.options.StarlarkTimeout)*time.Second,
+		*c.options.StarlarkMaxSteps,
+	).build(ctx)
 }
 
 // builtMonitor is the result of a build: the stores to install, and the duplicate counts the duplicate_stores and
@@ -68,9 +89,6 @@ type configurer struct {
 	starlarkTimeout            time.Duration
 	starlarkMaxSteps           int
 }
-
-// Ensure configurer implements configure.
-var _ configure = &configurer{}
 
 // newConfigurer returns a new configurer.
 func newConfigurer(

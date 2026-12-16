@@ -100,6 +100,7 @@ type Controller struct {
 	rsmClientset       clientset.Interface
 	dynamicClientset   dynamic.Interface
 	resourceDiscovery  ResourceDiscovery
+	monitorBuilder     monitorBuilder
 	rsmInformerFactory informers.SharedInformerFactory
 	workqueue          workqueue.TypedRateLimitingInterface[workItem]
 	recorder           record.EventRecorder
@@ -178,6 +179,7 @@ func NewController(
 		),
 	}
 
+	controller.monitorBuilder = monitorBuilderFunc(controller.buildMonitorFromConfig)
 	controller.registerEventHandlers(logger)
 
 	return controller
