@@ -37,9 +37,7 @@ spec:
       containers:
       - args:
         - --main-host=0.0.0.0
-        - --main-port=9999
         - --self-host=0.0.0.0
-        - --self-port=9998
         image: registry.k8s.io/resource-state-metrics/resource-state-metrics:v0.1.0
         livenessProbe:
           httpGet:
