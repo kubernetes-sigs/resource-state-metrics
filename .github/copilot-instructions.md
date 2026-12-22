@@ -68,7 +68,7 @@ When a new PR is raised and workflows are failing because repository workflow co
 3. Give concrete fix commands from repository root:
    - `make jsonnet_manifests && make manifests && make verify_generated` for manifest-generation drift.
    - `make codegen && make verify_generated` if generated client code is out of date.
-   - `make build && make test_unit && make test_e2e` and `export PATH="$(go env GOPATH)/bin:$PATH" && make CHECKMAKE="$(go env GOPATH)/bin/checkmake" lint` for missed local checks.
+   - `make build && make test_unit && make test_e2e` and `make lint` for missed local checks.
 4. Ask the author to commit regenerated artifacts and rerun CI.
 5. Use the **Issue / Suggestion / Why** format, and include any security/performance/testing/doc follow-ups that apply.
 

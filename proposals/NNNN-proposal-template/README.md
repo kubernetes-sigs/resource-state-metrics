@@ -17,7 +17,7 @@ To get started with this template:
   Merge early and iterate: aim to get the goals clarified and merged quickly,
   then fill out the details in follow-up pull requests.
 - [ ] **Regenerate the table of contents.**
-  Run `make proposals_toc` so the generated table-of-contents block stays in
+  Run `make table_of_contents` so the generated table-of-contents block stays in
   sync with your headings.
 
 Just because a proposal is merged does not mean it is complete or approved. A
@@ -67,7 +67,7 @@ lifecycle.
 <!--
 A table of contents is helpful for quickly jumping to sections of a proposal.
 Keep the marker block below in place and regenerate it with
-`make proposals_toc`.
+`make table_of_contents`.
 -->
 
 <!-- toc -->
