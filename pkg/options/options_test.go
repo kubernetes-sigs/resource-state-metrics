@@ -17,44 +17,295 @@ limitations under the License.
 package options
 
 import (
+	"bytes"
+	"errors"
 	"flag"
-	"os"
-	"strconv"
 	"strings"
 	"testing"
-
-	"k8s.io/klog/v2"
 )
 
-// Tests utilizing t.Setenv cannot be run in t.Parallel().
-func TestOptions_Read(t *testing.T) {
-	// Define the command-line arguments.
-	originalMainPortNumber := 4242
-	os.Args = []string{
-		"cmd",
-		"--main-port", strconv.Itoa(originalMainPortNumber), // This will *not* be overridden as it was explicitly set.
+func TestParse_IndependentInputs(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		args       []string
+		env        map[string]string
+		mainPort   int
+		selfPort   int
+		kubeconfig string
+		masterURL  string
+	}{
+		{
+			name:     "defaults",
+			mainPort: 9999,
+			selfPort: 9998,
+		},
+		{
+			name:     "environment overrides defaults",
+			env:      map[string]string{"RSM_MAIN_PORT": "1234", "RSM_SELF_PORT": "5678"},
+			mainPort: 1234,
+			selfPort: 5678,
+		},
+		{
+			name:       "command line overrides environment",
+			args:       []string{"--main-port=4242"},
+			env:        map[string]string{"RSM_MAIN_PORT": "1234"},
+			mainPort:   4242,
+			selfPort:   9998,
+			kubeconfig: "",
+		},
+		{
+			name:       "direct environment defaults",
+			env:        map[string]string{"KUBECONFIG": "/tmp/kubeconfig", "KUBERNETES_MASTER": "https://k8s.example"},
+			mainPort:   9999,
+			selfPort:   9998,
+			kubeconfig: "/tmp/kubeconfig",
+			masterURL:  "https://k8s.example",
+		},
 	}
 
-	// Override the --self-port flag with the RSM_SELF_PORT environment variable.
-	overriddenSelfPortNumber := 5678
-	t.Setenv("RSM_SELF_PORT", strconv.Itoa(overriddenSelfPortNumber))
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
 
-	// Override the --main-port flag with the RSM_MAIN_PORT environment variable.
-	overriddenMainPortNumber := 1234
-	t.Setenv("RSM_MAIN_PORT", strconv.Itoa(overriddenMainPortNumber))
+			got, err := Parse(testCase.args, mapEnv(testCase.env))
+			if err != nil {
+				t.Fatalf("Parse() error = %v", err)
+			}
 
-	// Check if the flags were overridden by their corresponding environment variables.
-	o := NewOptions(klog.NewKlogr())
-	if err := o.Read(); err != nil {
-		t.Fatalf("Read: %v", err)
+			if *got.MainPort != testCase.mainPort {
+				t.Errorf("MainPort = %d, want %d", *got.MainPort, testCase.mainPort)
+			}
+
+			if *got.SelfPort != testCase.selfPort {
+				t.Errorf("SelfPort = %d, want %d", *got.SelfPort, testCase.selfPort)
+			}
+
+			if *got.Kubeconfig != testCase.kubeconfig {
+				t.Errorf("Kubeconfig = %q, want %q", *got.Kubeconfig, testCase.kubeconfig)
+			}
+
+			if *got.MasterURL != testCase.masterURL {
+				t.Errorf("MasterURL = %q, want %q", *got.MasterURL, testCase.masterURL)
+			}
+		})
+	}
+}
+
+func TestParse_ExplicitDefaultFlagOverridesEnvironment(t *testing.T) {
+	t.Parallel()
+
+	got, err := Parse([]string{"--main-port=9999"}, mapEnv(map[string]string{"RSM_MAIN_PORT": "1234"}))
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
 	}
 
-	if *o.SelfPort != overriddenSelfPortNumber {
-		t.Fatalf("expected %d, got %d", overriddenSelfPortNumber, *o.SelfPort)
+	if *got.MainPort != 9999 {
+		t.Fatalf("MainPort = %d, want explicitly supplied default 9999", *got.MainPort)
+	}
+}
+
+func TestParse_ValidationErrorsIdentifySourceAndAggregate(t *testing.T) {
+	t.Parallel()
+
+	_, err := Parse(
+		[]string{"--cel-timeout-seconds=0"},
+		mapEnv(map[string]string{
+			"RSM_STARLARK_MAX_STEPS":       "99",
+			"RSM_STARLARK_TIMEOUT_SECONDS": "61",
+			"RSM_RATIO_GOMEMLIMIT":         "NaN",
+		}),
+	)
+	if err == nil {
+		t.Fatal("Parse() error = nil, want validation errors")
 	}
 
-	if *o.MainPort != originalMainPortNumber {
-		t.Fatalf("expected %d, got %d", originalMainPortNumber, *o.MainPort)
+	for _, want := range []string{
+		"command-line flag --cel-timeout-seconds",
+		"environment variable RSM_STARLARK_MAX_STEPS",
+		"environment variable RSM_STARLARK_TIMEOUT_SECONDS",
+		"environment variable RSM_RATIO_GOMEMLIMIT",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Parse() error %q does not contain %q", err, want)
+		}
+	}
+}
+
+func TestParse_EnvironmentParseErrorsIdentifySourceAndAggregate(t *testing.T) {
+	t.Parallel()
+
+	_, err := Parse(nil, mapEnv(map[string]string{
+		"RSM_MAIN_PORT": "not-a-port",
+		"RSM_SELF_PORT": "also-not-a-port",
+	}))
+	if err == nil {
+		t.Fatal("Parse() error = nil, want environment parsing errors")
+	}
+
+	for _, want := range []string{"environment variable RSM_MAIN_PORT", "environment variable RSM_SELF_PORT"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Parse() error %q does not contain %q", err, want)
+		}
+	}
+}
+
+func TestParse_EnvironmentOverridesConfiguredFlags(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		args []string
+		want int
+	}{
+		{name: "environment value", want: 4},
+		{name: "explicit command line wins", args: []string{"--v=5"}, want: 5},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			var verbosity int
+
+			_, err := Parse(testCase.args, mapEnv(map[string]string{"RSM_V": "4"}), func(fs *flag.FlagSet) {
+				fs.IntVar(&verbosity, "v", 0, "verbosity")
+			})
+			if err != nil {
+				t.Fatalf("Parse() error = %v", err)
+			}
+
+			if verbosity != testCase.want {
+				t.Errorf("verbosity = %d, want %d", verbosity, testCase.want)
+			}
+		})
+	}
+}
+
+func TestParse_FailedConversionsDoNotCauseRangeValidation(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		args       []string
+		env        map[string]string
+		wantSource string
+	}{
+		{
+			name:       "command-line conversion",
+			args:       []string{"--cel-timeout-seconds=not-an-int"},
+			wantSource: "command-line arguments",
+		},
+		{
+			name:       "environment conversion",
+			env:        map[string]string{"RSM_CEL_TIMEOUT_SECONDS": "not-an-int"},
+			wantSource: "environment variable RSM_CEL_TIMEOUT_SECONDS",
+		},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := Parse(testCase.args, mapEnv(testCase.env))
+			if err == nil {
+				t.Fatal("Parse() error = nil, want conversion error")
+			}
+
+			if !strings.Contains(err.Error(), testCase.wantSource) {
+				t.Errorf("Parse() error %q does not contain %q", err, testCase.wantSource)
+			}
+
+			if strings.Contains(err.Error(), "default value") || strings.Contains(err.Error(), "must be between") {
+				t.Errorf("Parse() error contains a misleading range validation: %v", err)
+			}
+		})
+	}
+}
+
+func TestParse_HelpShowsDefaultsForValidatedFlags(t *testing.T) {
+	t.Parallel()
+
+	var output bytes.Buffer
+
+	_, err := Parse([]string{"--help"}, mapEnv(nil), func(flagSet *flag.FlagSet) {
+		flagSet.SetOutput(&output)
+	})
+	if !errors.Is(err, flag.ErrHelp) {
+		t.Fatalf("Parse() error = %v, want flag.ErrHelp", err)
+	}
+
+	help := output.String()
+	for _, testCase := range []struct {
+		name         string
+		defaultValue string
+	}{
+		{name: cardinalityWarningRatioFlagName, defaultValue: "0.8"},
+		{name: celTimeoutFlagName, defaultValue: "5"},
+		{name: ratioGOMEMLIMITFlagName, defaultValue: "0.9"},
+		{name: starlarkTimeoutFlagName, defaultValue: "5"},
+		{name: starlarkMaxStepsFlagName, defaultValue: "100000"},
+	} {
+		flagPosition := strings.Index(help, "-"+testCase.name)
+		if flagPosition < 0 {
+			t.Errorf("help output does not contain --%s", testCase.name)
+
+			continue
+		}
+
+		flagBlock := help[flagPosition:]
+		if nextFlag := strings.Index(flagBlock, "\n  -"); nextFlag >= 0 {
+			flagBlock = flagBlock[:nextFlag]
+		}
+
+		if !strings.Contains(flagBlock, "(default "+testCase.defaultValue+")") {
+			t.Errorf("help output for --%s omits its default %q: %s", testCase.name, testCase.defaultValue, flagBlock)
+		}
+	}
+
+	if strings.Contains(help, "panic calling String method") {
+		t.Errorf("help output contains a String-method panic: %s", help)
+	}
+}
+
+func TestParse_FlagSetConfigurerAndParseErrors(t *testing.T) {
+	t.Parallel()
+
+	var configured string
+
+	got, err := Parse(
+		[]string{"--application-flag=value"},
+		mapEnv(nil),
+		func(fs *flag.FlagSet) { fs.StringVar(&configured, "application-flag", "", "application test flag") },
+	)
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+
+	if configured != "value" {
+		t.Errorf("configured flag = %q, want %q", configured, "value")
+	}
+
+	if got == nil {
+		t.Fatal("Parse() returned nil Options")
+	}
+
+	_, err = Parse([]string{"--not-a-real-flag"}, mapEnv(nil))
+	if err == nil || !strings.Contains(err.Error(), "command-line arguments") {
+		t.Fatalf("Parse() error = %v, want command-line parse error", err)
+	}
+
+	if errors.Is(err, flag.ErrHelp) {
+		t.Fatalf("unknown flag error unexpectedly matches flag.ErrHelp: %v", err)
+	}
+}
+
+func mapEnv(values map[string]string) EnvLookup {
+	return func(key string) (string, bool) {
+		value, ok := values[key]
+
+		return value, ok
 	}
 }
 
@@ -83,6 +334,15 @@ func TestValidateFlag(t *testing.T) {
 		{name: "ratio negative", flag: cardinalityWarningRatioFlagName, value: "-0.1", wantErr: "must be between 0.0 and 1.0"},
 		{name: "ratio too large", flag: cardinalityWarningRatioFlagName, value: "1.1", wantErr: "must be between 0.0 and 1.0"},
 		{name: "ratio not a number", flag: cardinalityWarningRatioFlagName, value: "abc", wantErr: "invalid value"},
+		{name: "ratio NaN", flag: cardinalityWarningRatioFlagName, value: "NaN", wantErr: "must be between 0.0 and 1.0"},
+
+		// ratio-gomemlimit
+		{name: "gomemlimit ratio valid", flag: ratioGOMEMLIMITFlagName, value: "0.9", wantErr: ""},
+		{name: "gomemlimit ratio one", flag: ratioGOMEMLIMITFlagName, value: "1", wantErr: ""},
+		{name: "gomemlimit ratio zero", flag: ratioGOMEMLIMITFlagName, value: "0", wantErr: "must be greater than 0.0"},
+		{name: "gomemlimit ratio too large", flag: ratioGOMEMLIMITFlagName, value: "1.5", wantErr: "must be greater than 0.0"},
+		{name: "gomemlimit ratio NaN", flag: ratioGOMEMLIMITFlagName, value: "NaN", wantErr: "must be greater than 0.0"},
+		{name: "gomemlimit ratio not a number", flag: ratioGOMEMLIMITFlagName, value: "abc", wantErr: "invalid value"},
 
 		// starlark-timeout-seconds
 		{name: "starlark timeout valid", flag: starlarkTimeoutFlagName, value: "5", wantErr: ""},
@@ -97,17 +357,6 @@ func TestValidateFlag(t *testing.T) {
 		{name: "starlark steps at minimum", flag: starlarkMaxStepsFlagName, value: "100", wantErr: ""},
 		{name: "starlark steps below minimum", flag: starlarkMaxStepsFlagName, value: "99", wantErr: "must be at least"},
 		{name: "starlark steps not a number", flag: starlarkMaxStepsFlagName, value: "abc", wantErr: "invalid value"},
-
-		// ratio-gomemlimit
-		{name: "gomemlimit ratio valid", flag: ratioGOMEMLIMITFlagName, value: "0.9", wantErr: ""},
-		{name: "gomemlimit ratio one", flag: ratioGOMEMLIMITFlagName, value: "1", wantErr: ""},
-		{name: "gomemlimit ratio zero", flag: ratioGOMEMLIMITFlagName, value: "0", wantErr: "must be greater than 0.0"},
-		{name: "gomemlimit ratio too large", flag: ratioGOMEMLIMITFlagName, value: "1.5", wantErr: "must be greater than 0.0"},
-		{name: "gomemlimit ratio NaN", flag: ratioGOMEMLIMITFlagName, value: "NaN", wantErr: "must be greater than 0.0"},
-		{name: "gomemlimit ratio not a number", flag: ratioGOMEMLIMITFlagName, value: "abc", wantErr: "invalid value"},
-
-		// a NaN cardinality warning ratio passed both range checks
-		{name: "ratio NaN", flag: cardinalityWarningRatioFlagName, value: "NaN", wantErr: "must be between 0.0 and 1.0"},
 
 		// unknown flag passthrough
 		{name: "unknown flag returns nil", flag: "unknown-flag", value: "anything", wantErr: ""},
@@ -133,94 +382,6 @@ func TestValidateFlag(t *testing.T) {
 
 			if !strings.Contains(err.Error(), testCase.wantErr) {
 				t.Fatalf("validateFlag(%q, %q) error = %q, want containing %q", testCase.flag, testCase.value, err, testCase.wantErr)
-			}
-		})
-	}
-}
-
-func TestApplyOverrides(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name    string
-		args    []string
-		env     map[string]string
-		wantErr []string
-		want    map[string]string // flag name -> final value
-	}{
-		{
-			name: "defaults are valid",
-		},
-		{
-			name: "an environment variable overrides an unset flag",
-			env:  map[string]string{"RSM_CEL_TIMEOUT_SECONDS": "7"},
-			want: map[string]string{celTimeoutFlagName: "7"},
-		},
-		{
-			name: "a flag set to its default value still beats the environment",
-			args: []string{"--" + celTimeoutFlagName, "5"},
-			env:  map[string]string{"RSM_CEL_TIMEOUT_SECONDS": "7"},
-			want: map[string]string{celTimeoutFlagName: "5"},
-		},
-		{
-			name:    "an invalid command-line value is rejected",
-			args:    []string{"--" + celTimeoutFlagName, "0"},
-			wantErr: []string{"--" + celTimeoutFlagName + ": " + celTimeoutFlagName + " must be between 1 and 300"},
-		},
-		{
-			name: "invalid environment values are rejected and all reported",
-			env: map[string]string{
-				"RSM_CEL_TIMEOUT_SECONDS": "0",
-				"RSM_STARLARK_MAX_STEPS":  "1",
-				"RSM_RATIO_GOMEMLIMIT":    "NaN",
-			},
-			wantErr: []string{
-				"RSM_CEL_TIMEOUT_SECONDS: " + celTimeoutFlagName + " must be between 1 and 300",
-				"RSM_STARLARK_MAX_STEPS: " + starlarkMaxStepsFlagName + " must be at least",
-				"RSM_RATIO_GOMEMLIMIT: " + ratioGOMEMLIMITFlagName + " must be greater than 0.0",
-			},
-		},
-		{
-			name:    "an unparsable environment value is rejected",
-			env:     map[string]string{"RSM_MAIN_PORT": "http"},
-			wantErr: []string{"RSM_MAIN_PORT: "},
-		},
-	}
-
-	for _, testCase := range tests {
-		t.Run(testCase.name, func(t *testing.T) {
-			t.Parallel()
-
-			flagSet := flag.NewFlagSet("test", flag.ContinueOnError)
-			flagSet.Int(celTimeoutFlagName, CELDefaultTimeout, "")
-			flagSet.Int(starlarkMaxStepsFlagName, StarlarkDefaultMaxSteps, "")
-			flagSet.Float64(ratioGOMEMLIMITFlagName, 0.9, "")
-			flagSet.Int(mainPortFlagName, 9999, "")
-
-			if err := flagSet.Parse(testCase.args); err != nil {
-				t.Fatal(err)
-			}
-
-			err := applyOverrides(flagSet, func(key string) (string, bool) {
-				value, ok := testCase.env[key]
-
-				return value, ok
-			})
-
-			if len(testCase.wantErr) == 0 && err != nil {
-				t.Fatalf("applyOverrides: unexpected error: %v", err)
-			}
-
-			for _, want := range testCase.wantErr {
-				if err == nil || !strings.Contains(err.Error(), want) {
-					t.Errorf("applyOverrides error = %v, want it to contain %q", err, want)
-				}
-			}
-
-			for name, want := range testCase.want {
-				if got := flagSet.Lookup(name).Value.String(); got != want {
-					t.Errorf("%s = %s, want %s", name, got, want)
-				}
 			}
 		})
 	}
