@@ -324,6 +324,8 @@ func newBuildingController(t *testing.T, monitors ...*v1alpha1.ResourceMetricsMo
 		cacheMonitor(t, controller, monitor)
 	}
 
+	controller.monitorBuilder = monitorBuilderFunc(controller.buildMonitorFromConfig)
+
 	return controller
 }
 
@@ -976,6 +978,112 @@ func TestProcessAddOrUpdate_refusedBuildStopsItsReflectors(t *testing.T) {
 
 	started, _ := watches.counts()
 	watches.waitFor(t, started, 1, "after the refused build")
+}
+
+func TestProcessAddOrUpdate_rejectsBuildFinishedAfterDelete(t *testing.T) {
+	t.Parallel()
+
+	controller := newTestController()
+	monitor := rmm(uuid.NewUUID())
+	cacheMonitor(t, controller, monitor)
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	started := make(chan context.Context, 1)
+	finish := make(chan struct{})
+	controller.monitorBuilder = monitorBuilderFunc(func(buildCtx context.Context, monitor *v1alpha1.ResourceMetricsMonitor, _ *evaluationCounters) *builtMonitor {
+		started <- buildCtx
+
+		select {
+		case <-finish:
+		case <-ctx.Done():
+		}
+
+		return &builtMonitor{specGeneration: monitor.Generation}
+	})
+
+	emitted := make(chan struct{})
+	close(emitted)
+
+	result := make(chan error, 1)
+
+	go func() {
+		result <- controller.processAddOrUpdate(ctx, monitor, emitted)
+	}()
+
+	var buildCtx context.Context
+	select {
+	case buildCtx = <-started:
+	case <-ctx.Done():
+		t.Fatal("build did not start")
+	}
+
+	indexer := controller.rsmInformerFactory.ResourceStateMetrics().V1alpha1().ResourceMetricsMonitors().Informer().GetIndexer()
+	if err := indexer.Delete(monitor); err != nil {
+		t.Fatalf("deleting monitor from informer: %v", err)
+	}
+
+	controller.handleDelete(monitor.Namespace, monitor.Name, monitor.UID)
+	close(finish)
+
+	select {
+	case err := <-result:
+		if !errors.Is(err, errReplaced) {
+			t.Fatalf("build returned %v, want errReplaced", err)
+		}
+	case <-ctx.Done():
+		t.Fatal("build did not return after deletion")
+	}
+
+	if _, ok := controller.stores.Load(monitor.UID); ok {
+		t.Error("rejected build installed its stores")
+	}
+
+	if !errors.Is(buildCtx.Err(), context.Canceled) {
+		t.Errorf("rejected build context = %v, want context.Canceled", buildCtx.Err())
+	}
+}
+
+func TestProcessAddOrUpdate_sameGenerationReplacesInstalledBuild(t *testing.T) {
+	t.Parallel()
+
+	controller := newTestController()
+	monitor := withGeneration(rmm(uuid.NewUUID()), 3)
+	cacheMonitor(t, controller, monitor)
+	serve(controller, monitor)
+
+	var (
+		contexts []context.Context
+		builds   []*builtMonitor
+	)
+
+	controller.monitorBuilder = monitorBuilderFunc(func(ctx context.Context, monitor *v1alpha1.ResourceMetricsMonitor, _ *evaluationCounters) *builtMonitor {
+		built := &builtMonitor{specGeneration: monitor.Generation}
+		builds = append(builds, built)
+		contexts = append(contexts, ctx)
+
+		return built
+	})
+
+	ctx, emitted := startProcessing(t, controller)
+	for range 2 {
+		if err := controller.processAddOrUpdate(ctx, monitor, emitted); err != nil {
+			t.Fatalf("build generation %d: %v", monitor.Generation, err)
+		}
+	}
+
+	if !controller.isCurrent(monitor.Namespace, monitor.Name, monitor.UID, builds[1]) {
+		t.Error("second build was not installed")
+	}
+
+	if !errors.Is(contexts[0].Err(), context.Canceled) {
+		t.Errorf("replaced build context = %v, want context.Canceled", contexts[0].Err())
+	}
+
+	if err := contexts[1].Err(); err != nil {
+		t.Errorf("replacement build context = %v, want to remain active", err)
+	}
 }
 
 // A delete, and an update that replaces the installed build, stop the build's reflectors: otherwise each leaves one

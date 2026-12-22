@@ -144,18 +144,7 @@ func (c *Controller) processAddOrUpdate(ctx context.Context, resource *v1alpha1.
 	// The build's reflectors run on their own context, so a build that isn't installed can stop them.
 	buildCtx, stopBuild := context.WithCancel(ctx)
 
-	built := newConfigurer(
-		c.dynamicClientset,
-		c.resourceDiscovery,
-		resource,
-		*c.options.CELCostLimit,
-		time.Duration(*c.options.CELTimeout)*time.Second,
-		c.evaluations.gated(gate),
-		*c.options.ResourceCardinalityDefault,
-		*c.options.CardinalityWarningRatio,
-		time.Duration(*c.options.StarlarkTimeout)*time.Second,
-		*c.options.StarlarkMaxSteps,
-	).build(buildCtx)
+	built := c.monitorBuilder.build(buildCtx, resource, c.evaluations.gated(gate))
 	built.stop = stopBuild
 
 	if err := c.installBuild(namespace, name, uid, built); err != nil {
