@@ -21,36 +21,8 @@ import (
 	"flag"
 	"fmt"
 	"math"
-	"os"
 	"strconv"
 	"strings"
-	"sync"
-
-	"k8s.io/klog/v2"
-)
-
-// flagRegistration holds the registered flag values (shared across all Options instances).
-var (
-	flagOnce sync.Once
-	// errReadOptions is what the one Read that parsed the flags found wrong with them; later Reads return it too.
-	errReadOptions error
-	// Registered flag values.
-	registeredCardinalityWarningRatio    *float64
-	registeredCELCostLimit               *uint64
-	registeredCELTimeout                 *int
-	registeredGlobalCardinalityLimit     *int64
-	registeredKubeconfig                 *string
-	registeredMainHost                   *string
-	registeredMainPort                   *int
-	registeredMasterURL                  *string
-	registeredRatioGOMEMLIMIT            *float64
-	registeredResourceCardinalityDefault *int64
-	registeredSelfHost                   *string
-	registeredSelfPort                   *int
-	registeredStarlarkMaxSteps           *int
-	registeredStarlarkTimeout            *int
-	registeredVersion                    *bool
-	registeredWorkers                    *int
 )
 
 const (
@@ -79,11 +51,20 @@ const (
 	DefaultCardinalityWarningRatio    = 0.8
 	StarlarkDefaultMaxSteps           = 100000
 	StarlarkDefaultTimeout            = 5
+	defaultMainPort                   = 9999
+	defaultSelfPort                   = 9998
 
 	minStarlarkMaxSteps = 100
 )
 
-// Options represents the command-line Options.
+// EnvLookup looks up one environment variable.
+type EnvLookup func(string) (string, bool)
+
+// FlagSetConfigurer registers additional CLI flags on the parser's fresh flag set.
+// It allows the application to add its own flags without using flag.CommandLine.
+type FlagSetConfigurer func(*flag.FlagSet)
+
+// Options represents the command-line options.
 type Options struct {
 	CardinalityWarningRatio    *float64
 	CELCostLimit               *uint64
@@ -101,132 +82,234 @@ type Options struct {
 	StarlarkTimeout            *int
 	Version                    *bool
 	Workers                    *int
-
-	logger klog.Logger
 }
 
-// NewOptions returns a new Options.
-func NewOptions(logger klog.Logger) *Options {
+// Parse parses args and applies environment overrides to a new Options value.
+// Explicit CLI flags take precedence over RSM_* variables, which take precedence
+// over defaults. The lookup function is also used for KUBECONFIG and
+// KUBERNETES_MASTER, which provide the defaults for their corresponding flags.
+//
+// Optional configurers can register application-specific flags on the fresh
+// FlagSet before parsing. A configurer may still bind flags to external state;
+// for example, klog.InitFlags binds process-global logging settings, so it
+// should only be used for the production parse and does not isolate those
+// settings across Parse calls. Parse does not read process arguments or
+// environment variables unless the caller explicitly supplies those inputs.
+func Parse(args []string, lookupEnv EnvLookup, configurers ...FlagSetConfigurer) (*Options, error) {
+	if lookupEnv == nil {
+		lookupEnv = func(string) (string, bool) { return "", false }
+	}
+
+	flagSet := flag.NewFlagSet("resource-state-metrics", flag.ContinueOnError)
+
+	for _, configure := range configurers {
+		if configure != nil {
+			configure(flagSet)
+		}
+	}
+
+	parsedOptions := newOptions(lookupEnv)
+	registerOptionFlags(flagSet, parsedOptions)
+	failedConversions := trackValidationConversions(flagSet, parsedOptions)
+
+	var parseErrors []error
+	if err := flagSet.Parse(args); err != nil {
+		parseErrors = append(parseErrors, fmt.Errorf("command-line arguments: %w", err))
+	}
+
+	cliSet, sources := visitedFlags(flagSet)
+	parseErrors = append(parseErrors, applyEnvironmentOverrides(flagSet, lookupEnv, cliSet, sources)...)
+	parseErrors = append(parseErrors, validateOptions(parsedOptions, sources, failedConversions)...)
+
+	return parsedOptions, errors.Join(parseErrors...)
+}
+
+func newOptions(lookupEnv EnvLookup) *Options {
+	kubeconfig, _ := lookupEnv("KUBECONFIG")
+	masterURL, _ := lookupEnv("KUBERNETES_MASTER")
+
 	return &Options{
-		logger: logger,
+		CardinalityWarningRatio:    float64Pointer(DefaultCardinalityWarningRatio),
+		CELCostLimit:               uint64Pointer(CELDefaultCostLimit),
+		CELTimeout:                 intPointer(CELDefaultTimeout),
+		GlobalCardinalityLimit:     int64Pointer(DefaultGlobalCardinalityLimit),
+		Kubeconfig:                 stringPointer(kubeconfig),
+		MainHost:                   stringPointer(DefaultListenHost),
+		MainPort:                   intPointer(defaultMainPort),
+		MasterURL:                  stringPointer(masterURL),
+		RatioGOMEMLIMIT:            float64Pointer(0.9),
+		ResourceCardinalityDefault: int64Pointer(DefaultResourceCardinalityDefault),
+		SelfHost:                   stringPointer(DefaultListenHost),
+		SelfPort:                   intPointer(defaultSelfPort),
+		StarlarkMaxSteps:           intPointer(StarlarkDefaultMaxSteps),
+		StarlarkTimeout:            intPointer(StarlarkDefaultTimeout),
+		Version:                    boolPointer(false),
+		Workers:                    intPointer(2),
 	}
 }
 
-// Read reads the command-line flags and applies overrides, if any. It returns an error if any option, from the command
-// line, an environment variable or its default, is invalid.
-// This method is safe to call multiple times; flags are only registered once.
-func (o *Options) Read() error {
-	// Register flags only once to avoid "flag redefined" panics when multiple
-	// Options instances call Read() (e.g., in parallel tests).
-	flagOnce.Do(func() {
-		//nolint:lll
-		registeredCardinalityWarningRatio = flag.Float64(cardinalityWarningRatioFlagName, DefaultCardinalityWarningRatio, "Ratio of cardinality threshold at which to emit warning conditions (0.0-1.0). Default 0.8 means warnings start at 80% of threshold.")
-		//nolint:lll
-		registeredCELCostLimit = flag.Uint64(celCostLimitFlagName, CELDefaultCostLimit, "Maximum cost budget for CEL expression evaluation. CEL cost represents computational complexity: traversing an object field costs 1, invoking a function varies by complexity. This limit prevents runaway expressions from consuming excessive resources. Typical queries cost 100-10000; increase if legitimate queries hit the limit.")
-		//nolint:lll
-		registeredCELTimeout = flag.Int(celTimeoutFlagName, CELDefaultTimeout, "Maximum time in seconds for CEL expression evaluation. This timeout enforces a wall-clock limit on query execution to prevent slow expressions from blocking metric generation. Increase if complex legitimate queries timeout.")
-		//nolint:lll
-		registeredGlobalCardinalityLimit = flag.Int64(globalCardinalityLimitFlagName, DefaultGlobalCardinalityLimit, "Maximum total cardinality across all RMM resources. 0 means unlimited. When exceeded, all metric generation is cut off.")
-		registeredKubeconfig = flag.String(kubeconfigFlagName, os.Getenv("KUBECONFIG"), "Path to a kubeconfig. Only required if out-of-cluster.")
-		registeredMainHost = flag.String(mainHostFlagName, DefaultListenHost, "Host to expose main metrics on.")
-		registeredMainPort = flag.Int(mainPortFlagName, 9999, "Port to expose main metrics on.")
-		registeredMasterURL = flag.String(masterURLFlagName, os.Getenv("KUBERNETES_MASTER"), "The address of the Kubernetes API server. Overrides any value in kubeconfig. Only required if out-of-cluster.")
-		registeredRatioGOMEMLIMIT = flag.Float64(ratioGOMEMLIMITFlagName, 0.9, "GOMEMLIMIT to memory quota ratio.")
-		//nolint:lll
-		registeredResourceCardinalityDefault = flag.Int64(resourceCardinalityDefaultFlagName, DefaultResourceCardinalityDefault, "Default cardinality limit per RMM resource. Can be overridden per-RMM via configuration YAML. 0 means unlimited.")
-		registeredSelfHost = flag.String(selfHostFlagName, DefaultListenHost, "Host to expose self (telemetry) metrics on.")
-		registeredSelfPort = flag.Int(selfPortFlagName, 9998, "Port to expose self (telemetry) metrics on.")
-		//nolint:lll
-		registeredStarlarkMaxSteps = flag.Int(starlarkMaxStepsFlagName, StarlarkDefaultMaxSteps, "Maximum number of Starlark execution steps. This limits computation to prevent infinite loops and runaway scripts. Increase if legitimate scripts hit the limit.")
-		//nolint:lll
-		registeredStarlarkTimeout = flag.Int(starlarkTimeoutFlagName, StarlarkDefaultTimeout, "Maximum time in seconds for Starlark script execution. This timeout enforces a wall-clock limit to prevent slow scripts from blocking metric generation.")
-		registeredVersion = flag.Bool(versionFlagName, false, "Print version information and quit")
-		registeredWorkers = flag.Int(workersFlagName, 2, "Number of workers processing managed resources in the workqueue.")
-
-		flag.Parse()
-
-		errReadOptions = applyOverrides(flag.CommandLine, os.LookupEnv)
-	})
-
-	// Copy registered values to this Options instance
-	o.CardinalityWarningRatio = registeredCardinalityWarningRatio
-	o.CELCostLimit = registeredCELCostLimit
-	o.CELTimeout = registeredCELTimeout
-	o.GlobalCardinalityLimit = registeredGlobalCardinalityLimit
-	o.Kubeconfig = registeredKubeconfig
-	o.MainHost = registeredMainHost
-	o.MainPort = registeredMainPort
-	o.MasterURL = registeredMasterURL
-	o.RatioGOMEMLIMIT = registeredRatioGOMEMLIMIT
-	o.ResourceCardinalityDefault = registeredResourceCardinalityDefault
-	o.SelfHost = registeredSelfHost
-	o.SelfPort = registeredSelfPort
-	o.StarlarkMaxSteps = registeredStarlarkMaxSteps
-	o.StarlarkTimeout = registeredStarlarkTimeout
-	o.Version = registeredVersion
-	o.Workers = registeredWorkers
-
-	return errReadOptions
+func registerOptionFlags(flagSet *flag.FlagSet, options *Options) {
+	//nolint:lll
+	flagSet.Float64Var(options.CardinalityWarningRatio, cardinalityWarningRatioFlagName, *options.CardinalityWarningRatio, "Ratio of cardinality threshold at which to emit warning conditions (0.0-1.0). Default 0.8 means warnings start at 80% of threshold.")
+	//nolint:lll
+	flagSet.Uint64Var(options.CELCostLimit, celCostLimitFlagName, *options.CELCostLimit, "Maximum cost budget for CEL expression evaluation. CEL cost represents computational complexity: traversing an object field costs 1, invoking a function varies by complexity. This limit prevents runaway expressions from consuming excessive resources. Typical queries cost 100-10000; increase if legitimate queries hit the limit.")
+	//nolint:lll
+	flagSet.IntVar(options.CELTimeout, celTimeoutFlagName, *options.CELTimeout, "Maximum time in seconds for CEL expression evaluation. This timeout enforces a wall-clock limit on query execution to prevent slow expressions from blocking metric generation. Increase if complex legitimate queries timeout.")
+	//nolint:lll
+	flagSet.Int64Var(options.GlobalCardinalityLimit, globalCardinalityLimitFlagName, *options.GlobalCardinalityLimit, "Maximum total cardinality across all RMM resources. 0 means unlimited. When exceeded, all metric generation is cut off.")
+	flagSet.StringVar(options.Kubeconfig, kubeconfigFlagName, *options.Kubeconfig, "Path to a kubeconfig. Only required if out-of-cluster.")
+	flagSet.StringVar(options.MainHost, mainHostFlagName, *options.MainHost, "Host to expose main metrics on.")
+	flagSet.IntVar(options.MainPort, mainPortFlagName, *options.MainPort, "Port to expose main metrics on.")
+	flagSet.StringVar(options.MasterURL, masterURLFlagName, *options.MasterURL, "The address of the Kubernetes API server. Overrides any value in kubeconfig. Only required if out-of-cluster.")
+	flagSet.Float64Var(options.RatioGOMEMLIMIT, ratioGOMEMLIMITFlagName, *options.RatioGOMEMLIMIT, "GOMEMLIMIT to memory quota ratio.")
+	//nolint:lll
+	flagSet.Int64Var(options.ResourceCardinalityDefault, resourceCardinalityDefaultFlagName, *options.ResourceCardinalityDefault, "Default cardinality limit per RMM resource. Can be overridden per-RMM via configuration YAML. 0 means unlimited.")
+	flagSet.StringVar(options.SelfHost, selfHostFlagName, *options.SelfHost, "Host to expose self (telemetry) metrics on.")
+	flagSet.IntVar(options.SelfPort, selfPortFlagName, *options.SelfPort, "Port to expose self (telemetry) metrics on.")
+	//nolint:lll
+	flagSet.IntVar(options.StarlarkMaxSteps, starlarkMaxStepsFlagName, *options.StarlarkMaxSteps, "Maximum number of Starlark execution steps. This limits computation to prevent infinite loops and runaway scripts. Increase if legitimate scripts hit the limit.")
+	//nolint:lll
+	flagSet.IntVar(options.StarlarkTimeout, starlarkTimeoutFlagName, *options.StarlarkTimeout, "Maximum time in seconds for Starlark script execution. This timeout enforces a wall-clock limit to prevent slow scripts from blocking metric generation.")
+	flagSet.BoolVar(options.Version, versionFlagName, *options.Version, "Print version information and quit")
+	flagSet.IntVar(options.Workers, workersFlagName, *options.Workers, "Number of workers processing managed resources in the workqueue.")
 }
 
-// applyOverrides sets each flag that was not given on the command line from its RSM_<FLAG_NAME> environment variable,
-// if that is set, and then validates the final value of every flag. Command-line flags take precedence over
-// environment variables, even when set to their default value. All problems are returned together.
-func applyOverrides(flagSet *flag.FlagSet, lookupEnv func(string) (string, bool)) error {
-	setOnCommandLine := map[string]bool{}
+func trackValidationConversions(flagSet *flag.FlagSet, options *Options) map[string]bool {
+	failedConversions := make(map[string]bool)
 
-	flagSet.Visit(func(f *flag.Flag) {
-		setOnCommandLine[f.Name] = true
-	})
-
-	var errs []error
-
-	flagSet.VisitAll(func(f *flag.Flag) {
-		source := "--" + f.Name
-
-		if !setOnCommandLine[f.Name] {
-			overrider := `RSM_` + strings.ReplaceAll(strings.ToUpper(f.Name), "-", "_")
-
-			if value, ok := lookupEnv(overrider); ok {
-				klog.V(1).Info(fmt.Sprintf("Overriding flag %s with %s=%s", f.Name, overrider, value))
-
-				source = overrider
-
-				if err := flagSet.Set(f.Name, value); err != nil {
-					errs = append(errs, fmt.Errorf("%s: %w", source, err))
+	for _, option := range options.validatableOptions() {
+		flagDefinition := flagSet.Lookup(option.name)
+		name := option.name
+		flagDefinition.Value = conversionTrackingValue{
+			Value: flagDefinition.Value,
+			onSet: func(err error) {
+				if err != nil {
+					failedConversions[name] = true
 
 					return
 				}
-			}
-		}
 
-		if err := validateFlag(f.Name, f.Value.String()); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", source, err))
+				delete(failedConversions, name)
+			},
 		}
+	}
+
+	return failedConversions
+}
+
+func visitedFlags(flagSet *flag.FlagSet) (map[string]bool, map[string]string) {
+	cliSet := make(map[string]bool)
+	sources := make(map[string]string)
+
+	flagSet.Visit(func(f *flag.Flag) {
+		cliSet[f.Name] = true
+		sources[f.Name] = "command-line flag --" + f.Name
 	})
 
-	return errors.Join(errs...)
+	return cliSet, sources
+}
+
+func applyEnvironmentOverrides(flagSet *flag.FlagSet, lookupEnv EnvLookup, cliSet map[string]bool, sources map[string]string) []error {
+	var parseErrors []error
+
+	flagSet.VisitAll(func(f *flag.Flag) {
+		if cliSet[f.Name] {
+			return
+		}
+
+		envName := "RSM_" + strings.ReplaceAll(strings.ToUpper(f.Name), "-", "_")
+
+		value, ok := lookupEnv(envName)
+		if !ok {
+			return
+		}
+
+		if err := flagSet.Set(f.Name, value); err != nil {
+			parseErrors = append(parseErrors, fmt.Errorf("environment variable %s: %w", envName, err))
+
+			return
+		}
+
+		sources[f.Name] = "environment variable " + envName
+	})
+
+	return parseErrors
+}
+
+func validateOptions(options *Options, sources map[string]string, failedConversions map[string]bool) []error {
+	var validationErrors []error
+
+	for _, option := range options.validatableOptions() {
+		if failedConversions[option.name] {
+			continue
+		}
+
+		if err := validateFlag(option.name, option.value); err != nil {
+			source := sources[option.name]
+			if source == "" {
+				source = "default value for --" + option.name
+			}
+
+			validationErrors = append(validationErrors, fmt.Errorf("%s: %w", source, err))
+		}
+	}
+
+	return validationErrors
+}
+
+type validatableOption struct {
+	name  string
+	value string
+}
+
+type conversionTrackingValue struct {
+	flag.Value
+	onSet func(error)
+}
+
+func (v conversionTrackingValue) Set(value string) error {
+	err := v.Value.Set(value)
+	v.onSet(err)
+
+	return err
+}
+
+func (v conversionTrackingValue) String() string {
+	if v.Value == nil {
+		return ""
+	}
+
+	return v.Value.String()
+}
+
+func (o *Options) validatableOptions() []validatableOption {
+	return []validatableOption{
+		{name: celTimeoutFlagName, value: strconv.Itoa(*o.CELTimeout)},
+		{name: cardinalityWarningRatioFlagName, value: strconv.FormatFloat(*o.CardinalityWarningRatio, 'g', -1, 64)},
+		{name: ratioGOMEMLIMITFlagName, value: strconv.FormatFloat(*o.RatioGOMEMLIMIT, 'g', -1, 64)},
+		{name: starlarkTimeoutFlagName, value: strconv.Itoa(*o.StarlarkTimeout)},
+		{name: starlarkMaxStepsFlagName, value: strconv.Itoa(*o.StarlarkMaxSteps)},
+	}
 }
 
 func validateFlag(name, value string) error {
 	switch name {
 	case celTimeoutFlagName:
-		return validateInt(name, value, func(v int) bool { return v > 0 && v <= 300 }, "must be between 1 and 300 seconds")
+		return validateInt(name, value, func(value int) bool { return value > 0 && value <= 300 }, "must be between 1 and 300 seconds")
 	case cardinalityWarningRatioFlagName:
-		return validateFloat(name, value, func(v float64) bool { return v >= 0 && v <= 1.0 }, "must be between 0.0 and 1.0")
+		return validateFloat(name, value, func(value float64) bool { return value >= 0 && value <= 1.0 }, "must be between 0.0 and 1.0")
 	case ratioGOMEMLIMITFlagName:
 		// A ratio outside (0, 1], NaN included, would make automemlimit skip setting GOMEMLIMIT.
-		return validateFloat(name, value, func(v float64) bool { return v > 0 && v <= 1.0 }, "must be greater than 0.0 and at most 1.0")
+		return validateFloat(name, value, func(value float64) bool { return value > 0 && value <= 1.0 }, "must be greater than 0.0 and at most 1.0")
 	case starlarkTimeoutFlagName:
-		return validateInt(name, value, func(v int) bool { return v > 0 && v <= 60 }, "must be between 1 and 60 seconds")
+		return validateInt(name, value, func(value int) bool { return value > 0 && value <= 60 }, "must be between 1 and 60 seconds")
 	case starlarkMaxStepsFlagName:
-		return validateInt(name, value, func(v int) bool { return v >= minStarlarkMaxSteps }, fmt.Sprintf("must be at least %d", minStarlarkMaxSteps))
+		return validateInt(name, value, func(value int) bool { return value >= minStarlarkMaxSteps }, fmt.Sprintf("must be at least %d", minStarlarkMaxSteps))
 	}
 
 	return nil
 }
 
-// validateInt checks that value is an integer for which valid holds; rule describes the valid values.
 func validateInt(name, value string, valid func(int) bool, rule string) error {
 	valueInt, err := strconv.Atoi(value)
 	if err != nil {
@@ -240,7 +323,6 @@ func validateInt(name, value string, valid func(int) bool, rule string) error {
 	return nil
 }
 
-// validateFloat checks that value is a number other than NaN for which valid holds; rule describes the valid values.
 func validateFloat(name, value string, valid func(float64) bool, rule string) error {
 	valueFloat, err := strconv.ParseFloat(value, 64)
 	if err != nil {
@@ -253,3 +335,10 @@ func validateFloat(name, value string, valid func(float64) bool, rule string) er
 
 	return nil
 }
+
+func float64Pointer(value float64) *float64 { return &value }
+func intPointer(value int) *int             { return &value }
+func int64Pointer(value int64) *int64       { return &value }
+func stringPointer(value string) *string    { return &value }
+func uint64Pointer(value uint64) *uint64    { return &value }
+func boolPointer(value bool) *bool          { return &value }

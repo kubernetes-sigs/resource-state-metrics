@@ -164,10 +164,13 @@ func (f *Framework) Start(ctx context.Context, workers int) error {
 		return nil
 	}
 
-	f.Options = &options.Options{Workers: &workers}
-	if err := f.Options.Read(); err != nil {
-		return fmt.Errorf("invalid options: %w", err)
+	parsedOptions, err := options.Parse(nil, func(string) (string, bool) { return "", false })
+	if err != nil {
+		return fmt.Errorf("failed to parse framework options: %w", err)
 	}
+
+	parsedOptions.Workers = &workers
+	f.Options = parsedOptions
 
 	// Allocate free ports dynamically to avoid conflicts between tests
 	mainPort, err := getFreePort(ctx)

@@ -17,6 +17,7 @@ limitations under the License.
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -40,19 +41,25 @@ func main() {
 	ctx := klog.NewContext(signals.SetupSignalHandler(), klog.NewKlogr())
 	logger := klog.FromContext(ctx)
 
-	// Set up flags.
-	klog.InitFlags(flag.CommandLine)
+	// Parse from an application-owned FlagSet. klog flags remain available on
+	// the CLI without registering anything on flag.CommandLine.
+	parsedOptions, err := options.Parse(os.Args[1:], os.LookupEnv, klog.InitFlags)
 
-	options := options.NewOptions(logger)
-	if err := options.Read(); err != nil {
-		logger.Error(err, "Invalid options")
+	if errors.Is(err, flag.ErrHelp) {
+		return
+	}
+
+	if err != nil {
+		logger.Error(err, "Error parsing options")
 		klog.FlushAndExit(klog.ExitFlushTimeout, 1)
+
+		return
 	}
 
 	v.FillVersion()
 
 	// Print the version and quit, as kube-state-metrics does, whatever other flags are set.
-	if *options.Version {
+	if *parsedOptions.Version {
 		fmt.Println(v.Version())
 		klog.FlushAndExit(klog.ExitFlushTimeout, 0)
 	}
@@ -62,7 +69,7 @@ func main() {
 
 	limit, err := memlimit.Set(
 		memlimit.WithLogger(slogger),
-		memlimit.WithRatio(*options.RatioGOMEMLIMIT),
+		memlimit.WithRatio(*parsedOptions.RatioGOMEMLIMIT),
 	)
 	if err != nil {
 		logger.Error(err, "Failed to set GOMEMLIMIT, skipping")
@@ -71,9 +78,9 @@ func main() {
 	}
 
 	// Build client-sets.
-	cfg, err := clientcmd.BuildConfigFromFlags(*options.MasterURL, *options.Kubeconfig)
+	cfg, err := clientcmd.BuildConfigFromFlags(*parsedOptions.MasterURL, *parsedOptions.Kubeconfig)
 	if err != nil {
-		logger.Error(err, "Error building kubeconfig", "kubeconfig", *options.Kubeconfig)
+		logger.Error(err, "Error building kubeconfig", "kubeconfig", *parsedOptions.Kubeconfig)
 		klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 	}
 
@@ -98,8 +105,8 @@ func main() {
 	discoveryClient := kubeClientset.Discovery()
 
 	// Start the controller.
-	c := internal.NewController(ctx, options, kubeClientset, rsmClientset, dynamicClientset, discoveryClient)
-	if err = c.Run(ctx, *options.Workers); err != nil {
+	c := internal.NewController(ctx, parsedOptions, kubeClientset, rsmClientset, dynamicClientset, discoveryClient)
+	if err = c.Run(ctx, *parsedOptions.Workers); err != nil {
 		logger.Error(err, "Error running controller")
 		klog.FlushAndExit(klog.ExitFlushTimeout, 1)
 	}
