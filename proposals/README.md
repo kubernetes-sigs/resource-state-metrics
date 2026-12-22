@@ -38,7 +38,7 @@ A proposal moves through the following `Status` values:
 3. Keep the table of contents in sync:
 
    ```console
-   make proposals_toc
+   make table_of_contents
    ```
 
    `make lint_md` checks that the table of contents, prose style ([vale](https://vale.sh)), and formatting ([markdownfmt](https://github.com/Kunde21/markdownfmt)) are all up to date.

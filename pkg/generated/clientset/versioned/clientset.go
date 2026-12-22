@@ -29,7 +29,7 @@ import (
 )
 
 type Interface interface {
-	Discovery() discovery.DiscoveryInterfaces
+	Discovery() discovery.DiscoveryInterface
 	ResourceStateMetricsV1alpha1() resourcestatemetricsv1alpha1.ResourceStateMetricsV1alpha1Interface
 }
 
@@ -45,7 +45,7 @@ func (c *Clientset) ResourceStateMetricsV1alpha1() resourcestatemetricsv1alpha1.
 }
 
 // Discovery retrieves the DiscoveryClient
-func (c *Clientset) Discovery() discovery.DiscoveryInterfaces {
+func (c *Clientset) Discovery() discovery.DiscoveryInterface {
 	if c == nil {
 		return nil
 	}

@@ -19,10 +19,6 @@
 # Why matrix over a loop: each iteration appears as a separate check in the
 # GitHub UI, making it easy to see how many iterations failed and inspect logs
 # per iteration, rather than digging through a single job's output.
-#
-# Caching: actions/setup-go caches the Go module download cache by default, so
-# the repeated `make setup` (go install) calls across matrix iterations hit
-# warm cache after the first run.
 name: tests
 permissions:
   contents: read
@@ -36,7 +32,7 @@ on:
       ref:
         description: Git ref to checkout (empty uses the default)
         type: string
-        default: ''
+        default: ""
 jobs:
   setup:
     runs-on: ubuntu-latest
@@ -61,8 +57,6 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: Setup dependencies
-        run: make setup
       - name: Run unit tests (iteration ${{ matrix.iteration }})
         run: make test_unit
   test-e2e:
@@ -80,8 +74,6 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: Setup dependencies
-        run: make setup
       - name: Run e2e tests (iteration ${{ matrix.iteration }})
         run: make test_e2e
   compare-metrics:
@@ -99,8 +91,8 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: Setup dependencies
-        run: make setup
+      - name: Setup Go-based tools
+        run: make controller-gen yq
       - name: Create kind cluster
         uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:

@@ -19,7 +19,7 @@
 
 ## Pull request descriptions and code review guidance
 
-When creating pull request descriptions or reviewing PRs, use the following repository-adapted structure.
+When writing pull request descriptions or reviewing them, use the following repository-adapted structure.
 
 ### PR description template
 - **What changed**
@@ -68,7 +68,7 @@ When a new PR is raised and workflows are failing because repository workflow co
 3. Give concrete fix commands from repository root:
    - `make jsonnet_manifests && make manifests && make verify_generated` for manifest-generation drift.
    - `make codegen && make verify_generated` if generated client code is out of date.
-   - `make build && make test_unit && make test_e2e` and `export PATH="$(go env GOPATH)/bin:$PATH" && make CHECKMAKE="$(go env GOPATH)/bin/checkmake" lint` for missed local checks.
+   - `make build && make test_unit && make test_e2e` and `make lint` for missed local checks.
 4. Ask the author to commit regenerated artifacts and rerun CI.
 5. Use the **Issue / Suggestion / Why** format, and include any security/performance/testing/doc follow-ups that apply.
 
@@ -101,12 +101,9 @@ Run from the repository root.
 - Conventional commit headers are required by hooks/CI (`build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test`).
 
 ## Known environment issues and workarounds encountered during initial setup
-1. `make setup` may fail at pre-commit hook installation when git has `core.hooksPath` configured:
+1. `make setup-pre-commit` may fail at pre-commit hook installation when git has `core.hooksPath` configured:
    - Error: `Cowardly refusing to install hooks with core.hooksPath set.`
-   - Workaround: run `git config --unset-all core.hooksPath` before `make setup`, or skip hook installation if only ephemeral CI-style checks are needed.
-2. `make lint` may fail with `/bin/bash: line 1: Makefile: command not found` when `checkmake` is installed but not on `PATH`.
-   - Workaround: prepend Go bin directory before linting:
-   - `export PATH="$(go env GOPATH)/bin:$PATH"`
+   - Workaround: run `git config --unset-all core.hooksPath` before `make setup-pre-commit`, or skip hook installation if only ephemeral CI-style checks are needed.
 
 ## High-signal files to inspect for most changes
 - `main.go`
