@@ -62,6 +62,9 @@ const (
 	rateLimiterMaxDelay  = 5 * time.Minute
 	rateLimiterQPS       = 50
 	rateLimiterBurst     = 300
+	// maxEventRetries caps how many times a failed event is requeued. With the delays above, the retries span about
+	// 2.7 minutes before the event is dropped.
+	maxEventRetries = 15
 )
 
 // schemeOnce ensures scheme registration happens only once (thread-safe for parallel tests).
@@ -428,9 +431,15 @@ func (c *Controller) processNextWorkItem(ctx context.Context) bool {
 		defer c.workqueue.Done(item)
 
 		if err := c.syncHandler(ctx, item.key, item.event, item.uid); err != nil {
-			c.workqueue.AddRateLimited(item)
+			if c.workqueue.NumRequeues(item) < maxEventRetries {
+				c.workqueue.AddRateLimited(item)
 
-			return fmt.Errorf("error syncing '%s': %s, requeuing", item.key, err.Error())
+				return fmt.Errorf("error syncing '%s': %s, requeuing", item.key, err.Error())
+			}
+
+			c.workqueue.Forget(item)
+
+			return fmt.Errorf("error syncing '%s': %s, dropping it after %d retries", item.key, err.Error(), maxEventRetries)
 		}
 
 		c.workqueue.Forget(item)
