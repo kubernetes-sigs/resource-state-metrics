@@ -50,6 +50,9 @@ const (
 	defaultCardinalityPollTimeout = 5 * time.Second
 )
 
+// managedByLabel is the recommended label that names the tool managing an object.
+const managedByLabel = "app.kubernetes.io/managed-by"
+
 func (e eventType) String() string {
 	return []string{"addEvent", "updateEvent", "deleteEvent"}[e]
 }
@@ -487,7 +490,11 @@ func (c *Controller) updateMetadata(ctx context.Context, resource *v1alpha1.Reso
 			resource.Labels = make(map[string]string)
 		}
 
-		resource.Labels["app.kubernetes.io/managed-by"] = version.ControllerName.String()
+		// Another tool may own the monitor and rely on its own value, so only fill the label in when it's missing.
+		if _, ok := resource.Labels[managedByLabel]; !ok {
+			resource.Labels[managedByLabel] = version.ControllerName.String()
+		}
+
 		if revision := version.Revision(); revision != "" {
 			resource.Labels["app.kubernetes.io/version"] = revision
 		} else {
