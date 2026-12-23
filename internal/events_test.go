@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/kubernetes-sigs/resource-state-metrics/internal/version"
 	"github.com/kubernetes-sigs/resource-state-metrics/pkg/apis/resourcestatemetrics/v1alpha1"
 	"github.com/kubernetes-sigs/resource-state-metrics/pkg/generated/clientset/versioned/fake"
 	informers "github.com/kubernetes-sigs/resource-state-metrics/pkg/generated/informers/externalversions"
@@ -678,6 +679,47 @@ func TestPersistCardinalityStatus(t *testing.T) {
 			t.Errorf("persistCardinalityStatus = %v, want nil for a deleted monitor", err)
 		}
 	})
+}
+
+// updateMetadata fills in the managed-by label only when the monitor has none, and leaves other labels alone.
+func TestUpdateMetadata_managedBy(t *testing.T) {
+	t.Parallel()
+
+	tests := map[string]struct {
+		labels map[string]string
+		want   string
+	}{
+		"no labels":              {want: version.ControllerName.String()},
+		"other labels only":      {labels: map[string]string{"team": "a"}, want: version.ControllerName.String()},
+		"set by another tool":    {labels: map[string]string{managedByLabel: "Helm", "team": "a"}, want: "Helm"},
+		"set but empty":          {labels: map[string]string{managedByLabel: ""}, want: ""},
+		"set by this controller": {labels: map[string]string{managedByLabel: version.ControllerName.String()}, want: version.ControllerName.String()},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			monitor := rmm(uuid.NewUUID())
+			monitor.SetLabels(test.labels)
+
+			controller := newTestController()
+			serve(controller, monitor)
+
+			if err := controller.updateMetadata(t.Context(), monitor); err != nil {
+				t.Fatalf("updateMetadata: %v", err)
+			}
+
+			got := getRMM(t, controller).GetLabels()
+			if value, ok := got[managedByLabel]; !ok || value != test.want {
+				t.Errorf("%s = %q (set: %t), want %q", managedByLabel, value, ok, test.want)
+			}
+
+			if got["team"] != test.labels["team"] {
+				t.Errorf("team = %q, want %q", got["team"], test.labels["team"])
+			}
+		})
+	}
 }
 
 // emitSuccess and emitFailure write nothing onto a monitor recreated under the name.
