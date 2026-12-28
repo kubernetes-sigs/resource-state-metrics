@@ -694,3 +694,127 @@ func TestCELResolver_EvalMatchesResolve(t *testing.T) {
 		}
 	}
 }
+
+func TestCELResolver_OptionalTypes(t *testing.T) {
+	t.Parallel()
+
+	obj := map[string]any{
+		"spec": map[string]any{
+			"securityContext": map[string]any{"runAsNonRoot": true},
+			"containers": []any{
+				map[string]any{
+					"name":            "app",
+					"image":           "registry.example/team/app:1.2.3",
+					"securityContext": map[string]any{"readOnlyRootFilesystem": true},
+				},
+				map[string]any{
+					"name":  "sidecar",
+					"image": "registry.example:5000/sidecar",
+				},
+				map[string]any{
+					// Read-only, so only its image decides: the registry's
+					// port is not a tag.
+					"name":            "tool",
+					"image":           "registry.example:5000/tool",
+					"securityContext": map[string]any{"readOnlyRootFilesystem": true},
+				},
+			},
+		},
+	}
+
+	scalar := func(s string) Value { return Value{Kind: KindScalar, Scalar: s} }
+
+	tests := []struct {
+		name  string
+		query string
+		want  Value
+	}{
+		{
+			name:  "optional field present",
+			query: `o.spec.?securityContext.?runAsNonRoot.orValue(false)`,
+			want:  scalar("true"),
+		},
+		{
+			name:  "optional field absent falls back",
+			query: `o.spec.containers[1].?securityContext.?readOnlyRootFilesystem.orValue(false)`,
+			want:  scalar("false"),
+		},
+		{
+			name:  "optional container field falls back to the pod's",
+			query: `o.spec.containers[0].?securityContext.?runAsNonRoot.orValue(o.spec.?securityContext.?runAsNonRoot.orValue(false))`,
+			want:  scalar("true"),
+		},
+		{
+			name: "admission-policy style rule over containers",
+			query: `o.spec.containers.filter(c,
+				!c.?securityContext.?readOnlyRootFilesystem.orValue(false) ||
+				!c.image.matches(':[^/]+$')).map(c, c.name)`,
+			want: Value{Kind: KindList, List: []Value{scalar("sidecar"), scalar("tool")}},
+		},
+	}
+
+	cr := NewCELResolver(klog.NewKlogr(), 10e5, 5*time.Second, nil, "test-ns", "test-rmm", "test-family")
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			expr, err := cr.Compile(tt.query)
+			if err != nil {
+				t.Fatalf("Compile unexpected error: %v", err)
+			}
+
+			got, ok, err := expr.Eval(t.Context(), obj)
+			if err != nil || !ok {
+				t.Fatalf("Eval = %v, %v, %v", got, ok, err)
+			}
+
+			if !cmp.Equal(got, tt.want) {
+				t.Errorf("%s", cmp.Diff(got, tt.want))
+			}
+		})
+	}
+}
+
+func TestCELResolver_OptionalTypesLeftOut(t *testing.T) {
+	t.Parallel()
+
+	// The functions and macros of the optional library's later versions are
+	// not available: each query fails without running the traversal, and the
+	// error names the left-out operation, so an unrelated failure (a typo in
+	// the query) does not pass for it. A macro that is not expanded leaves
+	// its variable unbound.
+	tests := []struct {
+		query   string
+		wantErr string
+	}{
+		{`[optional.of(1)].unwrapOpt()`, "no such overload: unwrapOpt"},
+		{`optional.unwrap([optional.of(1)])`, "no such attribute(s): optional"},
+		{`[1, 2].first().value()`, "no such overload: first"},
+		{`[1, 2].last().value()`, "no such overload: last"},
+		{`optional.of(1).optMap(x, x + 1).value()`, "no such attribute(s): x"},
+		{`optional.of(o).optFlatMap(x, x.?a).orValue(0)`, "no such attribute(s): x"},
+	}
+
+	cr := NewCELResolver(klog.NewKlogr(), 10e5, 5*time.Second, nil, "test-ns", "test-rmm", "test-family")
+
+	for _, tt := range tests {
+		t.Run(tt.query, func(t *testing.T) {
+			t.Parallel()
+
+			expr, err := cr.Compile(tt.query)
+			if err != nil {
+				t.Fatalf("Compile unexpected error: %v", err)
+			}
+
+			got, ok, err := expr.Eval(t.Context(), map[string]any{"a": int64(2)})
+			if err == nil || ok {
+				t.Fatalf("Eval = %v, %v, %v; want an error", got, ok, err)
+			}
+
+			if !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("Eval error = %q, want it to contain %q", err, tt.wantErr)
+			}
+		})
+	}
+}

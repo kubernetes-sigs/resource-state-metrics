@@ -162,6 +162,18 @@ func getCELEnv() (*cel.Env, error) {
 			cel.CrossTypeNumericComparisons(true),
 			cel.DefaultUTCTimeZone(true),
 			cel.EagerlyValidateDeclarations(true),
+			// Optional field access, as Kubernetes' CEL environment offers it
+			// (apiserver's cel/environment/base.go), so an expression written for
+			// a ValidatingAdmissionPolicy or a CRD validation rule reads the same
+			// here: o.?spec.?replicas.orValue(1) for the fields an object may omit.
+			// Version 0 only: the later versions add list functions (unwrapOpt,
+			// optional.unwrap, first, last) that traverse a list charged as one
+			// call, and optMap/optFlatMap are macros that copy their target, so a
+			// chain of them grows the expression exponentially. The standard
+			// macros are set again without those two.
+			cel.OptionalTypes(cel.OptionalTypesVersion(0)),
+			cel.ClearMacros(),
+			cel.Macros(cel.StandardMacros...),
 			cel.Function("unixSeconds",
 				cel.Overload("unixSeconds_string",
 					[]*cel.Type{cel.StringType},
