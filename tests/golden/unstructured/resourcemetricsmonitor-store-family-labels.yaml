@@ -1,0 +1,89 @@
+---
+# Copyright 2026 The Kubernetes resource-state-metrics Authors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+name: resourcemetricsmonitor-unstructured-store-family-labels
+description: >
+  Tests label inheritance. Store-level labels appear on every family's
+  samples, family-level labels only on the samples of that family, and a
+  family-level label overrides a store-level label of the same name. The
+  store-level store_app label has a different value for each Bar, to show
+  it is evaluated per object, and every Bar's samples carry each label once.
+in:
+  apiVersion: resource-state-metrics.instrumentation.k8s-sigs.io/v1alpha1
+  kind: ResourceMetricsMonitor
+  metadata:
+    name: resourcemetricsmonitor-unstructured-store-family-labels
+    namespace: default
+  spec:
+    configuration:
+      stores:
+        - group: "samplecontroller.k8s.io"
+          version: "v1beta1"
+          kind: "Bar"
+          resource: "bars"
+          resolver: unstructured
+          labels:
+            - name: "storeApp"
+              value: "spec.appId"
+            - name: "tier"
+              value: "spec.instanceSize"
+          families:
+            - name: "bars_store_labels"
+              help: "Replicas of each Bar with the store-level labels only"
+              metrics:
+                - labels: []
+                  value: "status.replicas"
+            - name: "bars_family_labels"
+              help: "Replicas of each Bar with a family-level label"
+              labels:
+                - name: "os"
+                  value: "spec.os"
+              metrics:
+                - labels: []
+                  value: "status.replicas"
+            - name: "bars_family_overrides_store"
+              help: "Replicas of each Bar where the family overrides a store-level label"
+              labels:
+                - name: "tier"
+                  value: "spec.environmentType"
+              metrics:
+                - labels: []
+                  value: "status.replicas"
+metrics:
+  - '# HELP kube_customresource_bars_store_labels Replicas of each Bar with the store-level labels only'
+  - '# TYPE kube_customresource_bars_store_labels gauge'
+  - 'kube_customresource_bars_store_labels{store_app="test-sample",tier="small",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 4'
+  - 'kube_customresource_bars_store_labels{store_app="test-sample-secondary",tier="small",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1'
+  - '# HELP kube_customresource_bars_family_labels Replicas of each Bar with a family-level label'
+  - '# TYPE kube_customresource_bars_family_labels gauge'
+  - 'kube_customresource_bars_family_labels{os="linux",store_app="test-sample",tier="small",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 4'
+  - 'kube_customresource_bars_family_labels{os="linux",store_app="test-sample-secondary",tier="small",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1'
+  - '# HELP kube_customresource_bars_family_overrides_store Replicas of each Bar where the family overrides a store-level label'
+  - '# TYPE kube_customresource_bars_family_overrides_store gauge'
+  - 'kube_customresource_bars_family_overrides_store{store_app="test-sample",tier="dev",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample",namespace="default"} 4'
+  - 'kube_customresource_bars_family_overrides_store{store_app="test-sample-secondary",tier="dev",group="samplecontroller.k8s.io",version="v1beta1",kind="Bar",name="test-sample-secondary",namespace="default"} 1'
+status:
+  cardinality:
+    total: 6
+    thresholdsExceeded: false
+  conditions:
+    - type: Processed
+      status: "True"
+      reason: EventHandlerSucceeded
+    - type: CardinalityCutoff
+      status: "False"
+      reason: CardinalityOK
+    - type: CardinalityWarning
+      status: "False"
+      reason: CardinalityOK
