@@ -268,14 +268,7 @@ func (f *FamilyType) buildMetricStringFromStarlark(unstr *unstructured.Unstructu
 
 			familyRawBuilder.WriteString(kubeCustomResourcePrefix + f.Name)
 
-			// Build label string
-			var labelKeys, labelValues []string
-			for k, v := range sample.Labels {
-				labelKeys = append(labelKeys, sanitizeKey(k))
-				labelValues = append(labelValues, v)
-			}
-
-			sortLabels(labelKeys, labelValues)
+			labelKeys, labelValues := starlarkSampleLabels(sample.Labels, logger)
 
 			// Format the metric value
 			valueStr := strconv.FormatFloat(sample.Value, 'f', -1, 64)
@@ -301,6 +294,26 @@ func (f *FamilyType) buildMetricStringFromStarlark(unstr *unstructured.Unstructu
 	}
 
 	return familyRawBuilder.String(), sampleCount
+}
+
+// starlarkSampleLabels returns the sanitized label names of a sample, sorted, with their values. It follows the rules
+// of the expression resolvers (see labelSet): a reserved or empty name is left out, and when two labels have the same
+// name once sanitized (a-b and a_b) one value is kept. The labels are added in the order of their unsanitized names,
+// so the value that is kept is the same on every run. Prometheus rejects a sample that repeats a label name.
+func starlarkSampleLabels(labels map[string]string, logger klog.Logger) ([]string, []string) {
+	var set labelSet
+
+	for _, k := range slices.Sorted(maps.Keys(labels)) {
+		set.add(k, labels[k])
+	}
+
+	if len(set.dropped) > 0 {
+		logger.V(1).Info("ignoring labels that are reserved or empty", "labels", set.dropped)
+	}
+
+	sortLabels(set.keys, set.values)
+
+	return set.keys, set.values
 }
 
 // inheritMetricLabels returns the labels of a metric in evaluation order: the store's and the family's (f.Labels,
