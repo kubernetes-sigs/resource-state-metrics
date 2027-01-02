@@ -268,14 +268,7 @@ func (f *FamilyType) buildMetricStringFromStarlark(unstr *unstructured.Unstructu
 
 			familyRawBuilder.WriteString(kubeCustomResourcePrefix + f.Name)
 
-			// Build label string
-			var labelKeys, labelValues []string
-			for k, v := range sample.Labels {
-				labelKeys = append(labelKeys, sanitizeKey(k))
-				labelValues = append(labelValues, v)
-			}
-
-			sortLabels(labelKeys, labelValues)
+			labelKeys, labelValues := starlarkLabelSet(sample, logger)
 
 			// Format the metric value
 			valueStr := strconv.FormatFloat(sample.Value, 'f', -1, 64)
@@ -301,6 +294,24 @@ func (f *FamilyType) buildMetricStringFromStarlark(unstr *unstructured.Unstructu
 	}
 
 	return familyRawBuilder.String(), sampleCount
+}
+
+// starlarkLabelSet builds the label set of one Starlark sample as the expression resolvers do: keys are sanitized,
+// reserved and empty names are dropped, and one value is kept when two keys sanitize to the same name. Keys are
+// visited in sorted order so the kept value is the same on every run.
+func starlarkLabelSet(sample resolver.ResolvedSample, logger klog.Logger) ([]string, []string) {
+	var labels labelSet
+	for _, k := range slices.Sorted(maps.Keys(sample.Labels)) {
+		labels.add(k, sample.Labels[k])
+	}
+
+	if len(labels.dropped) > 0 {
+		logger.V(1).Info("ignoring labels that are reserved or empty", "labels", labels.dropped)
+	}
+
+	sortLabels(labels.keys, labels.values)
+
+	return labels.keys, labels.values
 }
 
 // inheritMetricLabels returns the labels of a metric in evaluation order: the store's and the family's (f.Labels,
