@@ -139,6 +139,11 @@ func TestStarlarkLabelSetMatchesCEL(t *testing.T) {
 			want:   autoLabels,
 		},
 		{
+			name:   "an empty label name is dropped",
+			labels: `{"": "1", "x": "2"}`,
+			want:   map[string]string{"group": "g", "version": "v1", "kind": "K", "name": "o", "namespace": "ns", "x": "2"},
+		},
+		{
 			name:   "keys that sanitize to the same name keep one value",
 			labels: `{"a-b": "1", "a_b": "2"}`,
 			want:   map[string]string{"group": "g", "version": "v1", "kind": "K", "name": "o", "namespace": "ns", "a_b": "2"},
