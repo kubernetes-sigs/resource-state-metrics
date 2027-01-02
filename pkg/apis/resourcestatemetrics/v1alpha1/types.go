@@ -125,7 +125,7 @@ type StarlarkConfig struct {
 	//   `(time.now() - time.parse_time(c["lastTransitionTime"])).seconds`.
 	//   Note: time.parse_time errors on empty input, so guard with
 	//   `if not ts: continue` before calling it.
-	// - label_prefix(prefix, labels): Prefix and sanitize a label dict's keys
+	// - label_prefix(labels, prefix): Prefix and sanitize a label dict's keys
 	// - metric(labels, value): Create a sample with labels dict and float value
 	//   Integer label values are written as exact decimals up to 1024 bits (about 300
 	//   digits); a larger integer fails the evaluation.
