@@ -18,6 +18,7 @@ package internal
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -111,6 +112,91 @@ func TestExportedLabelNames(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// TestStarlarkLabelSetMatchesCEL checks that Starlark sample labels follow the CEL rules: reserved auto-label
+// names are dropped, keys that sanitize to the same name keep one value, and the exposition always parses.
+func TestStarlarkLabelSetMatchesCEL(t *testing.T) {
+	t.Parallel()
+
+	autoLabels := map[string]string{
+		"group":     "g",
+		"version":   "v1",
+		"kind":      "K",
+		"name":      "o",
+		"namespace": "ns",
+	}
+
+	tests := []struct {
+		name   string
+		labels string
+		want   map[string]string
+	}{
+		{
+			name:   "reserved auto-label names are dropped",
+			labels: `{"name": "x", "namespace": "y", "group": "g2", "version": "v2", "kind": "K2"}`,
+			want:   autoLabels,
+		},
+		{
+			name:   "an empty label name is dropped",
+			labels: `{"": "1", "x": "2"}`,
+			want:   map[string]string{"group": "g", "version": "v1", "kind": "K", "name": "o", "namespace": "ns", "x": "2"},
+		},
+		{
+			name:   "keys that sanitize to the same name keep one value",
+			labels: `{"a-b": "1", "a_b": "2"}`,
+			want:   map[string]string{"group": "g", "version": "v1", "kind": "K", "name": "o", "namespace": "ns", "a_b": "2"},
+		},
+		{
+			name:   "camelCase and snake_case keys keep one value",
+			labels: `{"envType": "1", "env_type": "2"}`,
+			want:   map[string]string{"group": "g", "version": "v1", "kind": "K", "name": "o", "namespace": "ns", "env_type": "2"},
+		},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+
+			family := starlarkFamily(testCase.labels)
+
+			var first string
+
+			for i := range 20 {
+				got := exposition(t, family, map[string]any{})
+				if i == 0 {
+					first = got
+
+					continue
+				}
+
+				if got != first {
+					t.Fatalf("exposition changed between runs:\nfirst:\n%s\nlater:\n%s", first, got)
+				}
+			}
+
+			parser := expfmt.NewTextParser(model.LegacyValidation)
+
+			parsed, err := parser.TextToMetricFamilies(strings.NewReader(first))
+			if err != nil {
+				t.Fatalf("exposition does not parse: %v\n%s", err, first)
+			}
+
+			metrics := parsed["kube_customresource_test_family"].GetMetric()
+			if len(metrics) != 1 {
+				t.Fatalf("got %d samples, want 1\n%s", len(metrics), first)
+			}
+
+			got := make(map[string]string, len(metrics[0].Label))
+			for _, label := range metrics[0].Label {
+				got[label.GetName()] = label.GetValue()
+			}
+
+			if !maps.Equal(got, testCase.want) {
+				t.Errorf("labels = %v, want %v\n%s", got, testCase.want, first)
+			}
+		})
 	}
 }
 
